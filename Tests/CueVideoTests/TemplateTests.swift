@@ -229,3 +229,16 @@ final class TemplateTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path), "still there when the original is gone")
     }
 }
+
+final class TemplateUpdateTests: XCTestCase {
+    func testANewCropReachesARunningOutputWithoutReopeningIt() {
+        let helper = TemplateTests()
+        var t = OutputTemplate(ndiName: "T", cells: [TemplateCell(rect: .full)])
+        let out = TemplateOutput(t)
+        let frame = helper.quarters()
+        t.cells[0].crop = CropRect(x: 0.55, y: 0.55, w: 0.4, h: 0.4)
+        out.update(t)
+        guard let b = out.compose([t.cells[0].id: frame]) else { return XCTFail("nothing rendered") }
+        helper.assertColor(helper.pixel(b, 0.5, 0.5), (255, 255, 255), "the new crop (bottom right quarter) is shown")
+    }
+}

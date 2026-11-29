@@ -11,15 +11,18 @@ struct VirtualOperatorStrip: View {
 
     var body: some View {
         let cams = store.config.virtualCameras.filter(\.enabled)
-        if !cams.isEmpty {
+        let templates = store.config.templates.filter(\.enabled)
+        if !cams.isEmpty || !templates.isEmpty {
             if large {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 420), spacing: T.s3, alignment: .top)], alignment: .leading, spacing: T.s3) {
                     ForEach(cams) { cam in VirtualOperatorTile(cam: cam, large: true) }
+                    ForEach(templates) { t in TemplateOperatorTile(template: t, width: 420) }
                 }
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(alignment: .top, spacing: T.s4) {
                         ForEach(cams) { cam in VirtualOperatorTile(cam: cam, large: false) }
+                        ForEach(templates) { t in TemplateOperatorTile(template: t, width: 260) }
                     }
                 }
             }
@@ -236,6 +239,30 @@ struct TallyBadge: View {
                 .help(tr("vMix has this camera ready in preview", es: "vMix tiene esta cámara lista en preview"))
         default:
             EmptyView()
+        }
+    }
+}
+
+/// Operate page: a running template, its composed picture, and dragging a window to move its camera.
+struct TemplateOperatorTile: View {
+    let template: OutputTemplate
+    let width: CGFloat
+    @EnvironmentObject var store: ConfigStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: T.s2) {
+            HStack(spacing: T.s2) {
+                Text(template.name).font(.sans(13, .semibold)).foregroundStyle(T.ink).lineLimit(1)
+                TallyBadge(ndiName: template.ndiName)
+            }
+            TemplatePreview(template: template) { id, crop in
+                store.update { c in
+                    guard let t = c.templates.firstIndex(where: { $0.id == template.id }),
+                          let i = c.templates[t].cells.firstIndex(where: { $0.id == id }) else { return }
+                    c.templates[t].cells[i].crop = crop
+                }
+            }
+            .frame(width: width)
         }
     }
 }

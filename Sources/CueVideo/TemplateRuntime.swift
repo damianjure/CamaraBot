@@ -51,6 +51,23 @@ final class TemplateRuntime: @unchecked Sendable {
         return (f, { CaptureFeedHub.shared.retain(f) }, { CaptureFeedHub.shared.release(f) })
     }
 
+    /// A changed setup with the same pipeline: new crops reach the picture at once.
+    func update(_ template: OutputTemplate) {
+        lock.lock(); self.template = template; lock.unlock()
+        output.update(template)
+    }
+
+    /// Moves one window's crop at once, without saving: for dragging with the mouse. The setup is
+    /// saved when the drag ends, and that save arrives here again through `update`.
+    func liveCrop(_ cellID: UUID, _ crop: CropRect) {
+        lock.lock()
+        if let i = template.cells.firstIndex(where: { $0.id == cellID }) { template.cells[i].crop = crop }
+        let t = template
+        changed = true
+        lock.unlock()
+        output.update(t)
+    }
+
     func start() {
         guard !started else { return }
         started = true
@@ -161,10 +178,14 @@ final class Templates {
             r.stop()
             runtimes[id] = nil
         }
-        for (id, t) in wanted where runtimes[id] == nil {
-            let r = TemplateRuntime(t)
-            runtimes[id] = r
-            r.start()
+        for (id, t) in wanted {
+            if let r = runtimes[id] {
+                r.update(t)
+            } else {
+                let r = TemplateRuntime(t)
+                runtimes[id] = r
+                r.start()
+            }
         }
     }
 

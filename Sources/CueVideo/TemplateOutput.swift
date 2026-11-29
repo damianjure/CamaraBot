@@ -25,7 +25,9 @@ enum TemplateFiles {
 /// crop of its input, filled without distortion; the template's PNG, when there is one, goes on top.
 /// All the windows are drawn by one Core Image render per picture, not one per window.
 final class TemplateOutput: @unchecked Sendable {
-    let template: OutputTemplate
+    private var current: OutputTemplate
+    /// The setup it composes; changes that don't reopen it (crops, names) arrive through `update`.
+    var template: OutputTemplate { lock.lock(); defer { lock.unlock() }; return current }
     private let lock = NSLock()
     private var sender: UnsafeMutableRawPointer?
     private var pool: CVPixelBufferPool?
@@ -43,7 +45,7 @@ final class TemplateOutput: @unchecked Sendable {
     private let background: CIImage?
 
     init(_ template: OutputTemplate, overlayFolder: URL = TemplateFiles.folder) {
-        self.template = template
+        current = template
         overlay = template.overlay.flatMap { Self.loadOverlay(overlayFolder.appendingPathComponent($0), size: template.output) }
         background = template.background.flatMap { Self.loadOverlay(overlayFolder.appendingPathComponent($0), size: template.output) }
     }
@@ -70,6 +72,11 @@ final class TemplateOutput: @unchecked Sendable {
         context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         guard let scaled = context.makeImage() else { return nil }
         return CIImage(cgImage: scaled, options: [.colorSpace: NSNull()])
+    }
+
+    /// Takes a changed setup that keeps the same windows, inputs and output (a new crop, a name).
+    func update(_ template: OutputTemplate) {
+        lock.lock(); current = template; lock.unlock()
     }
 
     func close() {
@@ -107,6 +114,7 @@ final class TemplateOutput: @unchecked Sendable {
 
     /// The template's picture as BGRA. Apart from `send` so it can be tested without NDI.
     func compose(_ frames: [UUID: CVPixelBuffer]) -> CVPixelBuffer? {
+        let template = self.template
         guard let out = buffer(&pool, kCVPixelFormatType_32BGRA) else { return nil }
         let size = template.output
         let full = CGRect(x: 0, y: 0, width: size.width, height: size.height)
@@ -143,7 +151,7 @@ final class TemplateOutput: @unchecked Sendable {
         if let sender { return sender }
         guard Date().timeIntervalSince(triedAt) > 5 else { return nil }
         triedAt = Date()
-        let s = template.ndiName.withCString { n in (template.ndiGroups ?? "").withCString { ndi_send_open_groups(n, $0) } }
+        let s = current.ndiName.withCString { n in (current.ndiGroups ?? "").withCString { ndi_send_open_groups(n, $0) } }
         runtimeMissing = s == nil
         sender = s
         return s
@@ -155,8 +163,8 @@ final class TemplateOutput: @unchecked Sendable {
         if pool == nil {
             let attrs: [String: Any] = [
                 kCVPixelBufferPixelFormatTypeKey as String: format,
-                kCVPixelBufferWidthKey as String: template.output.width,
-                kCVPixelBufferHeightKey as String: template.output.height,
+                kCVPixelBufferWidthKey as String: current.output.width,
+                kCVPixelBufferHeightKey as String: current.output.height,
                 kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
                 kCVPixelBufferMetalCompatibilityKey as String: true,
             ]

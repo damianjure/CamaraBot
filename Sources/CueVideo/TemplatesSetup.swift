@@ -296,7 +296,7 @@ private struct TemplateStatus: View {
 
 /// How the template looks: the live composed picture while it runs, and the numbered windows on top
 /// (alone, on a dark board, while it is off), so the layout can be checked as it is built.
-private struct TemplatePreview: View {
+struct TemplatePreview: View {
     let template: OutputTemplate
     /// Dragging inside a window moves the camera's picture in it (the crop follows the mouse).
     let setCrop: (UUID, CropRect) -> Void
@@ -332,9 +332,13 @@ private struct TemplatePreview: View {
                             .onChanged { g in
                                 let start = dragStart[cell.id] ?? cell.crop
                                 if dragStart[cell.id] == nil { dragStart[cell.id] = start }
-                                setCrop(cell.id, Self.dragged(start, dx: g.translation.width, dy: g.translation.height, size: r.size))
+                                // Live while dragging (no file write per mouse move); saved once at the end.
+                                Templates.shared.runtime(for: template.id)?.liveCrop(cell.id, Self.dragged(start, dx: g.translation.width, dy: g.translation.height, size: r.size))
                             }
-                            .onEnded { _ in dragStart[cell.id] = nil })
+                            .onEnded { g in
+                                if let start = dragStart[cell.id] { setCrop(cell.id, Self.dragged(start, dx: g.translation.width, dy: g.translation.height, size: r.size)) }
+                                dragStart[cell.id] = nil
+                            })
                         .help(tr("Drag to move the camera in window \(i + 1). Zoom with the slider below.", es: "Arrastrá para mover la cámara en la ventana \(i + 1). El zoom, con el control de abajo."))
                         .offset(x: r.minX, y: r.minY)
                     }
