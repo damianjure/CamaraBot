@@ -129,7 +129,9 @@ struct TemplateCard: View {
                 }.buttonStyle(CueButton())
             }
 
-            TemplatePreview(template: template)
+            TemplatePreview(template: template) { id, crop in
+                edit { if let i = $0.cells.firstIndex(where: { $0.id == id }) { $0.cells[i].crop = crop } }
+            }
             TemplateStatus(id: template.id, ndiName: template.ndiName)
         }
         .onAppear { nameDraft = template.name; ndiDraft = template.ndiName }
@@ -296,6 +298,18 @@ private struct TemplateStatus: View {
 /// (alone, on a dark board, while it is off), so the layout can be checked as it is built.
 private struct TemplatePreview: View {
     let template: OutputTemplate
+    /// Dragging inside a window moves the camera's picture in it (the crop follows the mouse).
+    let setCrop: (UUID, CropRect) -> Void
+    @State private var dragStart: [UUID: CropRect] = [:]
+
+    /// The crop moved by a drag of `dx`, `dy` points in a window `size` points big: the picture follows the mouse.
+    static func dragged(_ crop: CropRect, dx: Double, dy: Double, size: CGSize) -> CropRect {
+        guard size.width > 0, size.height > 0 else { return crop }
+        var c = crop
+        c.x = min(max(0, crop.x - dx / size.width * crop.w), 1 - crop.w)
+        c.y = min(max(0, crop.y - dy / size.height * crop.h), 1 - crop.h)
+        return c
+    }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.2)) { _ in
@@ -312,7 +326,17 @@ private struct TemplatePreview: View {
                             Text("\(i + 1)").font(.sans(11, .semibold)).foregroundStyle(.white)
                                 .padding(.horizontal, 4).background(Color.black.opacity(0.6)).padding(3)
                         }
-                        .frame(width: r.width, height: r.height).offset(x: r.minX, y: r.minY)
+                        .frame(width: r.width, height: r.height)
+                        .contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance: 2)
+                            .onChanged { g in
+                                let start = dragStart[cell.id] ?? cell.crop
+                                if dragStart[cell.id] == nil { dragStart[cell.id] = start }
+                                setCrop(cell.id, Self.dragged(start, dx: g.translation.width, dy: g.translation.height, size: r.size))
+                            }
+                            .onEnded { _ in dragStart[cell.id] = nil })
+                        .help(tr("Drag to move the camera in window \(i + 1). Zoom with the slider below.", es: "Arrastrá para mover la cámara en la ventana \(i + 1). El zoom, con el control de abajo."))
+                        .offset(x: r.minX, y: r.minY)
                     }
                 }
             }
