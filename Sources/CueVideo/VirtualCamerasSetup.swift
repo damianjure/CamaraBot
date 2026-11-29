@@ -47,8 +47,6 @@ struct VirtualCamerasSetup: View {
             }
             Text(tr("Only external capture devices are offered: this Mac's own camera can't be sent out as an NDI source.", es: "Solo se ofrecen capturadoras externas: la cámara propia de esta Mac no puede salir como fuente NDI."))
                 .font(.sans(12)).foregroundStyle(T.inkSubtle)
-            Divider().padding(.vertical, T.s2)
-            TemplatesSection(devices: devices)
         }
     }
 

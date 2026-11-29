@@ -10,7 +10,7 @@ enum AppView: String {
 
 /// The pages after Operate, as tabs in the top bar.
 enum EngineerSection: String, CaseIterable, Identifiable {
-    case scan, routing, switcher, setup, status
+    case scan, routing, switcher, setup, templates, status
     var id: String { rawValue }
 
     var title: String {
@@ -19,6 +19,7 @@ enum EngineerSection: String, CaseIterable, Identifiable {
         case .routing: return "Routing"
         case .switcher: return "Full switcher"
         case .setup: return "Setup"
+        case .templates: return tr("Templates", es: "Plantillas")
         case .status: return "Status"
         }
     }
@@ -28,6 +29,7 @@ enum EngineerSection: String, CaseIterable, Identifiable {
         case .routing: return tr("Screens and buttons", es: "Pantallas y botones")
         case .switcher: return tr("Keys, T-bar, macros, aux", es: "Keys, T-bar, macros, aux")
         case .setup: return tr("Sources, keys, cameras", es: "Fuentes, keys, cámaras")
+        case .templates: return tr("Grids, frames, crops", es: "Grillas, marcos, recortes")
         case .status: return tr("Connections and log", es: "Conexiones y registro")
         }
     }
@@ -37,6 +39,7 @@ enum EngineerSection: String, CaseIterable, Identifiable {
         case .routing: return "arrow.triangle.branch"
         case .switcher: return "square.grid.3x2"
         case .setup: return "gearshape"
+        case .templates: return "rectangle.split.2x2"
         case .status: return "waveform.path.ecg"
         }
     }
@@ -57,6 +60,7 @@ struct EngineerView: View {
         case .routing: RoutingWindow()
         case .switcher: SwitcherWindow()
         case .setup: SetupTab()
+        case .templates: TemplatesSetup()
         case .status: StatusTab()
         }
     }

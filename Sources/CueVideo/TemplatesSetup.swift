@@ -1,7 +1,25 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Setup > Virtual cameras > Templates: several inputs laid out in windows (a grid, or the holes of a
+/// The Templates page (a tab next to Setup), with the capture devices its windows can use.
+struct TemplatesSetup: View {
+    @State private var devices: [CaptureDeviceInfo] = []
+
+    var body: some View {
+        Page(wide: true) {
+            PageHeader(title: tr("Templates", es: "Plantillas"),
+                       purpose: tr("Several cameras, or several crops of one, in a single NDI picture: a 2x2 or 4x4 grid, or your own PNG frame or background.",
+                                   es: "Varias cámaras, o varios recortes de una, en una sola imagen NDI: una grilla 2x2 o 4x4, o tu propio marco o fondo PNG."),
+                       help: nil)
+            TemplatesSection(devices: devices)
+                .frame(maxWidth: 860, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .onAppear { devices = CaptureFeed.devices() }
+    }
+}
+
+/// The templates list: several inputs laid out in windows (a grid, or the holes of a
 /// PNG frame, over an optional background) and sent out as one NDI picture. Every choice takes
 /// effect at once.
 struct TemplatesSection: View {
@@ -10,7 +28,6 @@ struct TemplatesSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: T.s4) {
-            Text(tr("Templates", es: "Plantillas")).font(.sans(15, .semibold)).foregroundStyle(T.ink)
             if store.config.templates.isEmpty {
                 Card {
                     Text(tr("No templates yet. A template puts several pictures in one: a 2x2 or 4x4 grid, or your own PNG frame (made in Canva, for example), each window showing a crop of a camera.",
