@@ -97,16 +97,20 @@ final class NDIInputFeed: VideoInput, @unchecked Sendable {
                 lastFrame = Date()
                 var n: Int32 = 0, d: Int32 = 0
                 ndi_frame_rate(frame, &n, &d)
-                if let pixels = copy(data, Int(w), Int(h), Int(stride)) {
-                    lock.lock()
-                    if n > 0, d > 0 { _rate = (n, d) }
-                    let line = String(format: "%dx%d @ %.2f", w, h, Double(_rate.n) / Double(max(1, _rate.d)))
-                    if _shape != line { _shape = line }
-                    _live = true
-                    _problem = nil
-                    let handlers = Array(subscribers.values)
-                    lock.unlock()
-                    for handler in handlers { handler(pixels) }
+                // This thread never returns to a run loop, so nothing drains its autorelease pool:
+                // without a pool per frame, every frame's buffer stays alive (about 8 MB each).
+                autoreleasepool {
+                    if let pixels = copy(data, Int(w), Int(h), Int(stride)) {
+                        lock.lock()
+                        if n > 0, d > 0 { _rate = (n, d) }
+                        let line = String(format: "%dx%d @ %.2f", w, h, Double(_rate.n) / Double(max(1, _rate.d)))
+                        if _shape != line { _shape = line }
+                        _live = true
+                        _problem = nil
+                        let handlers = Array(subscribers.values)
+                        lock.unlock()
+                        for handler in handlers { handler(pixels) }
+                    }
                 }
                 ndi_recv_release(recv, frame)
             }
