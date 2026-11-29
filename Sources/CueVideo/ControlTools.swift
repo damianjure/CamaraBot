@@ -133,6 +133,7 @@ enum ControlTools {
         // Virtual cameras: a fixed USB camera steered by cropping its picture, sent out over NDI.
         tool("list_capture_devices", "The USB video capture devices this Mac can see (a Blackmagic HDMI to USB box, a webcam), with their IDs and the formats macOS offers for each. Use an id as the device of a virtual camera. Check the formats: many capture boxes take 4K in over HDMI but only give 1080p over USB, which limits how far a virtual camera can zoom."),
         tool("list_virtual_cameras", "Every virtual camera: a fixed USB camera steered by cropping its picture (a virtual PTZ) and sent out over NDI, for vMix and Zoom. Gives its input format, NDI name, mode (follow, hold, wide or shot), whether the picture and the NDI output are live, frames sent and dropped, the zoom limit, and the crop now. Add or change them with update_config: virtualCameras is a list of {name, device (from list_capture_devices), ndiName, output (p1080 or p720), shotSize (shoulders, waist or full), maxZoom, inputFormat such as 3840x2160, shots: [{name, crop: {x, y, w, h}}]}; each one given replaces the whole list."),
+        tool("list_templates", "Every template: several inputs laid out in windows (a 2x2 or 4x4 grid, or the transparent windows of a PNG frame, over an optional background) and sent out as one NDI picture. Gives each template's NDI name, whether it is sending, frames sent, and which windows have a live input. Add or change them with update_config: templates is a list of {name, ndiName, output (p1080 or p720), overlay and background (file names in the templates folder), cells: [{rect: {x, y, w, h} on the output, ndiSource or videoFile or device (from list_capture_devices), crop: {x, y, w, h} of the input}]}; each one given replaces the whole list."),
         tool("virtual_follow", "Make a virtual camera follow a person by moving its crop: the person nearest x/y (0 to 1 across and down the picture) or nearest the middle, framed as a broadcast follow shot (shoulders up, waist up or full length) with the same rules auto tracking uses. This changes what vMix or Zoom receive from it, so confirm first if it is live there.",
              ["camera": str("The virtual camera's name or NDI name. Leave out when there is only one."), "shot": choice("Follow shot size. Leave out to keep the current one.", ["shoulders", "waist", "full"]),
               "x": num("0 (left) to 1 (right) across the picture."), "y": num("0 (top) to 1 (bottom) down the picture.")]),
@@ -192,6 +193,16 @@ enum ControlTools {
                 if t.runtimeMissing { o["problem"] = "NDI isn't installed on this Mac. Install NDI Tools." }
                 return o
             }, "saved": store.config.virtualCameras.map(\.name)])
+        case "list_templates":
+            done(["templates": Templates.shared.all.map { r -> [String: Any] in
+                let t = r.status()
+                var o: [String: Any] = ["name": r.template.name, "ndi": r.template.ndiName, "live": t.live, "frames_sent": t.sent,
+                                        "windows": r.template.cells.count, "windows_live": t.cellsLive.filter { $0 }.count,
+                                        "compose_ms": (t.composeMs * 10).rounded() / 10]
+                if let p = t.problems.first { o["problem"] = p }
+                if t.runtimeMissing { o["problem"] = "NDI isn't installed on this Mac. Install NDI Tools." }
+                return o
+            }, "saved": store.config.templates.map(\.name)])
         case "virtual_follow":
             let r = try virtual(a)
             var size: ShotSize?

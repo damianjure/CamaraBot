@@ -1,0 +1,275 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Setup > Virtual cameras > Templates: several inputs laid out in windows (a grid, or the holes of a
+/// PNG frame, over an optional background) and sent out as one NDI picture. Every choice takes
+/// effect at once.
+struct TemplatesSection: View {
+    let devices: [CaptureDeviceInfo]
+    @EnvironmentObject var store: ConfigStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: T.s4) {
+            Text(tr("Templates", es: "Plantillas")).font(.sans(15, .semibold)).foregroundStyle(T.ink)
+            if store.config.templates.isEmpty {
+                Card {
+                    Text(tr("No templates yet. A template puts several pictures in one: a 2x2 or 4x4 grid, or your own PNG frame (made in Canva, for example), each window showing a crop of a camera.",
+                            es: "Todavía no hay plantillas. Una plantilla junta varias imágenes en una: una grilla 2x2 o 4x4, o tu propio marco PNG (hecho en Canva, por ejemplo), y cada ventana muestra un recorte de una cámara."))
+                        .font(.sans(13)).foregroundStyle(T.inkMuted)
+                }
+            }
+            ForEach(store.config.templates) { t in
+                TemplateCard(template: t, devices: devices)
+            }
+            Button { add() } label: { Label(tr("Add a template", es: "Agregar una plantilla"), systemImage: "plus") }
+                .buttonStyle(CueButton(kind: .primary))
+        }
+    }
+
+    private func add() {
+        let n = store.config.templates.count + 1
+        store.update {
+            var t = OutputTemplate(name: "Template \(n)", ndiName: "Template \(n)", cells: OutputTemplate.grid(rows: 2, cols: 2))
+            for i in t.cells.indices { t.cells[i].ndiSource = "" }
+            $0.templates.append(t)
+        }
+    }
+}
+
+private enum CellInput: Hashable { case usb, ndi, file }
+
+struct TemplateCard: View {
+    let template: OutputTemplate
+    let devices: [CaptureDeviceInfo]
+    @EnvironmentObject var store: ConfigStore
+    @State private var nameDraft = ""
+    @State private var ndiDraft = ""
+    @State private var message: String?
+
+    private func edit(_ change: @escaping (inout OutputTemplate) -> Void) {
+        store.update { c in
+            if let i = c.templates.firstIndex(where: { $0.id == template.id }) { change(&c.templates[i]) }
+        }
+    }
+
+    private func labeled<C: View>(_ label: String, @ViewBuilder _ content: () -> C) -> some View {
+        HStack(alignment: .center, spacing: T.s3) {
+            Text(label).font(.sans(12, .semibold)).foregroundStyle(T.inkMuted).frame(width: 130, alignment: .leading)
+            content()
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func note(_ s: String) -> some View { Text(s).font(.sans(12)).foregroundStyle(T.inkSubtle) }
+
+    var body: some View {
+        Card {
+            HStack(spacing: T.s3) {
+                Toggle("", isOn: Binding(get: { template.enabled }, set: { v in edit { $0.enabled = v } }))
+                    .toggleStyle(.switch).controlSize(.small).labelsHidden()
+                TextField("Name", text: $nameDraft).textFieldStyle(CueFieldStyle()).frame(width: 220).onSubmit { commitName() }
+                Text(template.enabled ? "On" : "Off").font(.sans(12, .semibold)).foregroundStyle(template.enabled ? T.success : T.inkSubtle)
+                Spacer(minLength: 0)
+                IconButton(icon: "trash", help: tr("Remove \(template.name)", es: "Quitar \(template.name)")) { store.update { $0.templates.removeAll { $0.id == template.id } } }
+            }
+
+            labeled(tr("Layout", es: "Diseño")) {
+                Button("2x2") { edit { $0.useGrid(rows: 2, cols: 2) } }.buttonStyle(CueButton())
+                Button("4x4") { edit { $0.useGrid(rows: 4, cols: 4) } }.buttonStyle(CueButton())
+                Button(tr("Import a PNG frame…", es: "Importar un marco PNG…")) { importFrame() }.buttonStyle(CueButton())
+            }
+            if template.overlay != nil {
+                labeled("") {
+                    note(tr("\(template.cells.count) window\(template.cells.count == 1 ? "" : "s") found in the frame. The frame is drawn on top.",
+                            es: "\(template.cells.count) ventana\(template.cells.count == 1 ? "" : "s") encontrada\(template.cells.count == 1 ? "" : "s") en el marco. El marco se dibuja encima."))
+                    Button(tr("Remove frame", es: "Quitar marco")) { edit { $0.overlay = nil } }.buttonStyle(CueButton())
+                }
+            }
+            labeled(tr("Background", es: "Fondo")) {
+                Button(template.background == nil ? tr("Choose a picture…", es: "Elegir una imagen…") : tr("Change picture…", es: "Cambiar imagen…")) { chooseBackground() }.buttonStyle(CueButton())
+                if template.background != nil { Button(tr("Remove", es: "Quitar")) { edit { $0.background = nil } }.buttonStyle(CueButton()) }
+            }
+            if let message { labeled("") { note(message).foregroundStyle(T.warning) } }
+
+            labeled(tr("Output size", es: "Tamaño de salida")) {
+                Segments(items: [("1080p", OutputSize.p1080), ("720p", OutputSize.p720)],
+                         selection: Binding(get: { template.output }, set: { v in edit { $0.output = v } }))
+            }
+            labeled("NDI name") {
+                TextField("NDI name", text: $ndiDraft).textFieldStyle(CueFieldStyle()).frame(width: 220).onSubmit { commitNDI() }
+                note(tr("Seen in vMix and Zoom as \"<this Mac> (\(template.ndiName))\".", es: "Se ve en vMix y Zoom como \"<esta Mac> (\(template.ndiName))\"."))
+            }
+
+            Divider()
+            ForEach(Array(template.cells.enumerated()), id: \.element.id) { index, cell in
+                CellRow(index: index, cell: cell, devices: devices, freePlacement: template.overlay == nil,
+                        edit: { change in edit { if let i = $0.cells.firstIndex(where: { $0.id == cell.id }) { change(&$0.cells[i]) } } },
+                        remove: { edit { t in t.cells.removeAll { $0.id == cell.id } } })
+            }
+            if template.overlay == nil {
+                Button { edit { $0.cells.append(TemplateCell(rect: CropRect(x: 0.3, y: 0.3, w: 0.4, h: 0.4))) } } label: {
+                    Label(tr("Add a window", es: "Agregar una ventana"), systemImage: "plus")
+                }.buttonStyle(CueButton())
+            }
+
+            TemplateStatus(id: template.id, ndiName: template.ndiName)
+        }
+        .onAppear { nameDraft = template.name; ndiDraft = template.ndiName }
+        .onChange(of: template.name) { _, v in nameDraft = v }
+        .onChange(of: template.ndiName) { _, v in ndiDraft = v }
+    }
+
+    private func commitName() {
+        let n = nameDraft.trimmingCharacters(in: .whitespaces)
+        if n.isEmpty { nameDraft = template.name } else if n != template.name { edit { $0.name = n } }
+    }
+
+    private func commitNDI() {
+        let n = ndiDraft.trimmingCharacters(in: .whitespaces)
+        if n.isEmpty { ndiDraft = template.ndiName } else if n != template.ndiName { edit { $0.ndiName = n } }
+    }
+
+    private func pickPicture(_ message: String) -> URL? {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.png, .jpeg]
+        panel.canChooseDirectories = false
+        panel.message = message
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    /// A PNG with transparent holes: each hole becomes a window, and the picture goes on top.
+    private func importFrame() {
+        guard let url = pickPicture("Choose a PNG frame with transparent windows") else { return }
+        message = nil
+        guard let found = TemplateWindows.detect(fileAt: url) else { message = tr("That picture couldn't be read.", es: "No se pudo leer esa imagen."); return }
+        guard !found.isEmpty else {
+            message = tr("No transparent windows found in that picture. Use it as a background instead, or make the windows transparent (PNG).",
+                         es: "No se encontraron ventanas transparentes en esa imagen. Usala como fondo, o hacé las ventanas transparentes (PNG).")
+            return
+        }
+        guard let name = try? TemplateFiles.importPicture(url) else { message = tr("The picture couldn't be copied.", es: "No se pudo copiar la imagen."); return }
+        edit { t in
+            let old = t.cells
+            t.cells = found.enumerated().map { i, rect in
+                var cell = i < old.count ? old[i] : TemplateCell(rect: rect)
+                cell.rect = rect
+                return cell
+            }
+            t.overlay = name
+        }
+    }
+
+    private func chooseBackground() {
+        guard let url = pickPicture("Choose a picture to put behind the windows") else { return }
+        message = nil
+        guard let name = try? TemplateFiles.importPicture(url) else { message = tr("The picture couldn't be copied.", es: "No se pudo copiar la imagen."); return }
+        edit { $0.background = name }
+    }
+}
+
+/// One window of a template: its input, the part of it shown, and (without a frame) where it sits.
+private struct CellRow: View {
+    let index: Int
+    let cell: TemplateCell
+    let devices: [CaptureDeviceInfo]
+    let freePlacement: Bool
+    let edit: (@escaping (inout TemplateCell) -> Void) -> Void
+    let remove: () -> Void
+
+    private var kind: CellInput { cell.videoFile != nil ? .file : (cell.ndiSource != nil ? .ndi : .usb) }
+    private var device: CaptureDeviceInfo? {
+        let id = CaptureFeed.resolve(id: cell.device, name: cell.deviceName, among: devices.map { ($0.id, $0.name) })
+        return devices.first { $0.id == id }
+    }
+
+    /// Zoom and pan are how a person thinks of a crop; the crop is the square share of the picture they make.
+    private var zoom: Double { 1 / max(0.05, cell.crop.w) }
+    private var panX: Double { cell.crop.w >= 1 ? 0.5 : cell.crop.x / (1 - cell.crop.w) }
+    private var panY: Double { cell.crop.h >= 1 ? 0.5 : cell.crop.y / (1 - cell.crop.h) }
+
+    private func setCrop(zoom z: Double, panX px: Double, panY py: Double) {
+        let size = 1 / max(1, z)
+        edit { $0.crop = CropRect(x: px * (1 - size), y: py * (1 - size), w: size, h: size) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: T.s2) {
+            HStack(spacing: T.s3) {
+                Text("\(index + 1)").font(.sans(12, .semibold)).foregroundStyle(T.inkMuted).frame(width: 24, alignment: .leading)
+                Segments(items: [("USB", CellInput.usb), ("NDI", CellInput.ndi), ("File", CellInput.file)],
+                         selection: Binding(get: { kind }, set: { k in edit {
+                            $0.ndiSource = k == .ndi ? ($0.ndiSource ?? "") : nil
+                            $0.videoFile = k == .file ? ($0.videoFile ?? "") : nil
+                            $0.inputFormat = nil
+                         } }))
+                switch kind {
+                case .usb:
+                    MenuField(text: device?.name ?? "Choose a device", width: 220) {
+                        ForEach(devices, id: \.id) { d in Button(d.name) { edit { $0.device = d.id; $0.deviceName = d.name } } }
+                    }
+                case .ndi:
+                    NDIPicker(selection: cell.inputSource, none: "Choose a source") { v in edit { $0.ndiSource = v ?? "" } }.frame(width: 220)
+                case .file:
+                    Button(cell.videoFile.flatMap { $0.isEmpty ? nil : ($0 as NSString).lastPathComponent } ?? "Choose a file…") { chooseFile() }
+                        .buttonStyle(CueButton(kind: .secondary))
+                }
+                Spacer(minLength: 0)
+                if freePlacement { IconButton(icon: "trash", help: tr("Remove window \(index + 1)", es: "Quitar ventana \(index + 1)")) { remove() } }
+            }
+            HStack(spacing: T.s3) {
+                slider(tr("Zoom", es: "Zoom"), value: zoom, range: 1...6) { setCrop(zoom: $0, panX: panX, panY: panY) }
+                slider(tr("Left–right", es: "Izq–der"), value: panX, range: 0...1) { setCrop(zoom: zoom, panX: $0, panY: panY) }
+                slider(tr("Up–down", es: "Arriba–abajo"), value: panY, range: 0...1) { setCrop(zoom: zoom, panX: panX, panY: $0) }
+            }.padding(.leading, 24)
+            if freePlacement {
+                HStack(spacing: T.s3) {
+                    slider("X", value: cell.rect.x, range: 0...0.95) { v in edit { $0.rect.x = min(v, 1 - $0.rect.w) } }
+                    slider("Y", value: cell.rect.y, range: 0...0.95) { v in edit { $0.rect.y = min(v, 1 - $0.rect.h) } }
+                    slider(tr("Width", es: "Ancho"), value: cell.rect.w, range: 0.05...1) { v in edit { $0.rect.w = min(v, 1 - $0.rect.x) } }
+                    slider(tr("Height", es: "Alto"), value: cell.rect.h, range: 0.05...1) { v in edit { $0.rect.h = min(v, 1 - $0.rect.y) } }
+                }.padding(.leading, 24)
+            }
+        }
+    }
+
+    private func slider(_ label: String, value: Double, range: ClosedRange<Double>, _ set: @escaping (Double) -> Void) -> some View {
+        HStack(spacing: T.s2) {
+            Text(label).font(.sans(11)).foregroundStyle(T.inkSubtle)
+            Slider(value: Binding(get: { min(max(value, range.lowerBound), range.upperBound) }, set: set), in: range).frame(width: 110)
+        }
+    }
+
+    private func chooseFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.movie]
+        panel.canChooseDirectories = false
+        panel.message = "Choose a recorded clip to play in a loop in this window"
+        if panel.runModal() == .OK, let url = panel.url { edit { $0.videoFile = url.path } }
+    }
+}
+
+/// What a running template is doing, refreshed every second.
+private struct TemplateStatus: View {
+    let id: UUID
+    let ndiName: String
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            HStack(spacing: T.s2) {
+                if let r = Templates.shared.runtime(for: id) {
+                    let s = r.status()
+                    let ok = s.live && !s.runtimeMissing
+                    Circle().fill(ok ? T.success : T.inkSubtle).frame(width: 8, height: 8)
+                    Text(s.runtimeMissing ? tr("NDI isn't installed on this Mac. Install NDI Tools.", es: "NDI no está instalado en esta Mac. Instalá NDI Tools.")
+                         : (ok ? tr("Sending as \"\(ndiName)\", \(s.cellsLive.filter { $0 }.count) of \(s.cellsLive.count) windows live",
+                                    es: "Enviando como \"\(ndiName)\", \(s.cellsLive.filter { $0 }.count) de \(s.cellsLive.count) ventanas en vivo")
+                                : (s.problems.first ?? tr("Not sending", es: "Sin enviar"))))
+                        .font(.sans(12)).foregroundStyle(T.inkSubtle)
+                } else {
+                    Circle().fill(T.inkSubtle).frame(width: 8, height: 8)
+                    Text(tr("Off", es: "Apagada")).font(.sans(12)).foregroundStyle(T.inkSubtle)
+                }
+            }
+        }
+    }
+}
