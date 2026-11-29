@@ -165,6 +165,8 @@ struct CueConfig: Codable, Equatable {
     var trackTuning = TrackTuning()
     /// Fixed USB cameras steered by cropping their picture and sent out over NDI (see VirtualCamera).
     var virtualCameras: [VirtualCamera] = []
+    /// Several inputs laid out in windows and sent out as one NDI picture (see OutputTemplate).
+    var templates: [OutputTemplate] = []
     /// Lets other computers on the network steer the virtual cameras with simple web requests
     /// (vMix, Stream Deck), with a key. Off unless switched on (see NetworkControl).
     var networkControl = false
@@ -175,7 +177,7 @@ struct CueConfig: Codable, Equatable {
 
     init() {}
 
-    private enum Keys: String, CodingKey { case atemHost, me, sources, cameras, keys, trackSpeed, ptzSpeed, trackTilt, trackZoom, mixNames, pictures, screens, routes, framing, trackTuning, virtualCameras, networkControl, language, vmix }
+    private enum Keys: String, CodingKey { case atemHost, me, sources, cameras, keys, trackSpeed, ptzSpeed, trackTilt, trackZoom, mixNames, pictures, screens, routes, framing, trackTuning, virtualCameras, templates, networkControl, language, vmix }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -195,6 +197,7 @@ struct CueConfig: Codable, Equatable {
         framing = try c.decodeIfPresent([String: FramingRule].self, forKey: .framing) ?? [:]
         trackTuning = try c.decodeIfPresent(TrackTuning.self, forKey: .trackTuning) ?? TrackTuning()
         virtualCameras = try c.decodeIfPresent([VirtualCamera].self, forKey: .virtualCameras) ?? []
+        templates = try c.decodeIfPresent([OutputTemplate].self, forKey: .templates) ?? []
         networkControl = try c.decodeIfPresent(Bool.self, forKey: .networkControl) ?? false
         vmix = try c.decodeIfPresent(VMixSettings.self, forKey: .vmix) ?? VMixSettings()
         // An unknown word is left out, like not choosing.

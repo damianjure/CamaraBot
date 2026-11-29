@@ -1,0 +1,158 @@
+import Foundation
+import Combine
+import CoreVideo
+
+/// One template running: it opens the input of each window (sharing a device or NDI source that
+/// several windows use), keeps the latest picture of each, and composes and sends them about 30
+/// times a second, but only when something changed (and once a second otherwise, so receivers
+/// keep seeing it live).
+final class TemplateRuntime: @unchecked Sendable {
+    private(set) var template: OutputTemplate
+    private let output: TemplateOutput
+    private let lock = NSLock()
+    private let queue = DispatchQueue(label: "cuevideo.template", qos: .userInteractive)
+    private struct Input {
+        let feed: VideoInput
+        let acquire: () -> Void
+        let relinquish: () -> Void
+        var subscription: UUID?
+    }
+    private var inputs: [UUID: Input] = [:]
+    private var frames: [UUID: CVPixelBuffer] = [:]
+    private var changed = false
+    private var lastSend = Date.distantPast
+    private var timer: DispatchSourceTimer?
+    private var started = false
+    static let tick = 1.0 / 30
+
+    init(_ template: OutputTemplate) {
+        self.template = template
+        output = TemplateOutput(template)
+        for cell in template.cells where cell.hasInput {
+            let (feed, acquire, relinquish) = Self.open(cell)
+            inputs[cell.id] = Input(feed: feed, acquire: acquire, relinquish: relinquish, subscription: nil)
+        }
+    }
+
+    /// The input of a window, the way a virtual camera opens its own.
+    private static func open(_ cell: TemplateCell) -> (VideoInput, () -> Void, () -> Void) {
+        if let file = cell.videoFile, !file.isEmpty {
+            let f = VideoFileFeed(path: file)
+            return (f, { f.start() }, { f.stop() })
+        }
+        if let source = cell.inputSource {
+            let f = NDIInputHub.shared.feed(source)
+            return (f, { NDIInputHub.shared.retain(f) }, { NDIInputHub.shared.release(f) })
+        }
+        let f = CaptureFeedHub.shared.feed(cell.device, name: cell.deviceName, preferred: cell.inputFormat)
+        return (f, { CaptureFeedHub.shared.retain(f) }, { CaptureFeedHub.shared.release(f) })
+    }
+
+    func start() {
+        guard !started else { return }
+        started = true
+        for (id, input) in inputs {
+            input.acquire()
+            let sub = input.feed.subscribe { [weak self] pixels in self?.receive(id, pixels) }
+            lock.lock(); inputs[id]?.subscription = sub; lock.unlock()
+        }
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now() + Self.tick, repeating: Self.tick, leeway: .milliseconds(2))
+        t.setEventHandler { [weak self] in self?.step() }
+        timer = t
+        t.resume()
+    }
+
+    func stop() {
+        guard started else { return }
+        started = false
+        timer?.cancel()
+        timer = nil
+        for (_, input) in inputs {
+            if let sub = input.subscription { input.feed.unsubscribe(sub) }
+            input.relinquish()
+        }
+        lock.lock(); frames.removeAll(); lock.unlock()
+        output.close()
+    }
+
+    /// Called on the input's thread: only the latest picture is kept.
+    private func receive(_ id: UUID, _ pixels: CVPixelBuffer) {
+        lock.lock()
+        frames[id] = pixels
+        changed = true
+        lock.unlock()
+    }
+
+    private func step() {
+        // The timer queue runs a pool per event, but a pool per picture keeps the buffers short-lived.
+        autoreleasepool {
+            let now = Date()
+            lock.lock()
+            let due = changed || now.timeIntervalSince(lastSend) >= 1
+            let snapshot = frames
+            changed = false
+            if due { lastSend = now }
+            lock.unlock()
+            guard due else { return }
+            output.send(snapshot)
+        }
+    }
+
+    /// For status and the control API.
+    struct Status {
+        var sent = 0
+        var live = false
+        var runtimeMissing = false
+        var composeMs = 0.0
+        /// One entry per window: its input is delivering pictures.
+        var cellsLive: [Bool] = []
+        var problems: [String] = []
+    }
+
+    func status() -> Status {
+        let s = output.stats
+        var st = Status(sent: s.sent, live: s.live, runtimeMissing: s.runtimeMissing, composeMs: s.composeMs)
+        for cell in template.cells {
+            guard let input = inputs[cell.id] else { st.cellsLive.append(false); continue }
+            st.cellsLive.append(input.feed.live)
+            if let p = input.feed.problem { st.problems.append(p) }
+        }
+        return st
+    }
+}
+
+/// Starts and stops the templates to match the setup file, like VirtualCameras does for the
+/// virtual cameras: editing "templates" takes effect within a second, with no restart.
+final class Templates {
+    static let shared = Templates()
+    private var runtimes: [UUID: TemplateRuntime] = [:]
+    private var subscription: AnyCancellable?
+
+    func attach(_ store: ConfigStore) {
+        subscription = store.$config
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] config in self?.apply(config) }
+    }
+
+    func runtime(for id: UUID) -> TemplateRuntime? { runtimes[id] }
+    var all: [TemplateRuntime] { Array(runtimes.values).sorted { $0.template.name < $1.template.name } }
+
+    private func apply(_ config: CueConfig) {
+        let wanted = Dictionary(config.templates.filter(\.enabled).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        for (id, r) in runtimes where wanted[id]?.pipeline != r.template.pipeline {
+            r.stop()
+            runtimes[id] = nil
+        }
+        for (id, t) in wanted where runtimes[id] == nil {
+            let r = TemplateRuntime(t)
+            runtimes[id] = r
+            r.start()
+        }
+    }
+
+    func stopAll() {
+        for r in runtimes.values { r.stop() }
+        runtimes.removeAll()
+    }
+}
