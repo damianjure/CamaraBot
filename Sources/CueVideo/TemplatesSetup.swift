@@ -129,6 +129,7 @@ struct TemplateCard: View {
                 }.buttonStyle(CueButton())
             }
 
+            TemplatePreview(template: template)
             TemplateStatus(id: template.id, ndiName: template.ndiName)
         }
         .onAppear { nameDraft = template.name; ndiDraft = template.ndiName }
@@ -287,6 +288,37 @@ private struct TemplateStatus: View {
                     Text(tr("Off", es: "Apagada")).font(.sans(12)).foregroundStyle(T.inkSubtle)
                 }
             }
+        }
+    }
+}
+
+/// How the template looks: the live composed picture while it runs, and the numbered windows on top
+/// (alone, on a dark board, while it is off), so the layout can be checked as it is built.
+private struct TemplatePreview: View {
+    let template: OutputTemplate
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.2)) { _ in
+            let live = template.enabled ? Templates.shared.runtime(for: template.id)?.preview() : nil
+            GeometryReader { geo in
+                ZStack(alignment: .topLeading) {
+                    Rectangle().fill(Color.black)
+                    if let live { Image(decorative: live, scale: 1).resizable() }
+                    ForEach(Array(template.cells.enumerated()), id: \.element.id) { i, cell in
+                        let r = CGRect(x: cell.rect.x * geo.size.width, y: cell.rect.y * geo.size.height,
+                                       width: cell.rect.w * geo.size.width, height: cell.rect.h * geo.size.height)
+                        ZStack(alignment: .topLeading) {
+                            Rectangle().strokeBorder(Color.white.opacity(0.7), lineWidth: 1)
+                            Text("\(i + 1)").font(.sans(11, .semibold)).foregroundStyle(.white)
+                                .padding(.horizontal, 4).background(Color.black.opacity(0.6)).padding(3)
+                        }
+                        .frame(width: r.width, height: r.height).offset(x: r.minX, y: r.minY)
+                    }
+                }
+            }
+            .aspectRatio(16.0 / 9, contentMode: .fit)
+            .frame(maxWidth: 560)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
         }
     }
 }

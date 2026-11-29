@@ -85,14 +85,16 @@ final class TemplateOutput: @unchecked Sendable {
     }
 
     /// Composes the latest picture of each window (nil: nothing from that input yet, left black) and sends it.
-    func send(_ frames: [UUID: CVPixelBuffer], fps: (n: Int32, d: Int32) = (30, 1)) {
+    @discardableResult
+    func send(_ frames: [UUID: CVPixelBuffer], fps: (n: Int32, d: Int32) = (30, 1)) -> CVPixelBuffer? {
         let began = DispatchTime.now().uptimeNanoseconds
-        guard let composed = compose(frames), let sender = openSender() else { return }
+        guard let composed = compose(frames) else { return nil }
+        guard let sender = openSender() else { return composed }
         let out = template.sendUYVY ? (convertToUYVY(composed) ?? composed) : composed
         let uyvy = out !== composed
         CVPixelBufferLockBaseAddress(out, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(out, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddress(out) else { return }
+        guard let base = CVPixelBufferGetBaseAddress(out) else { return composed }
         ndi_send_frame_format(sender, base.assumingMemoryBound(to: UInt8.self), Int32(template.output.width), Int32(template.output.height),
                               Int32(CVPixelBufferGetBytesPerRow(out)), fps.n, fps.d, uyvy ? 1 : 0)
         let spent = Double(DispatchTime.now().uptimeNanoseconds - began) / 1e6
@@ -100,6 +102,7 @@ final class TemplateOutput: @unchecked Sendable {
         sentCount += 1; lastSent = Date()
         composeMs = VirtualCameraRuntime.smoothed(composeMs, spent)
         lock.unlock()
+        return composed
     }
 
     /// The template's picture as BGRA. Apart from `send` so it can be tested without NDI.

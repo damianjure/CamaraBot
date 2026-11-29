@@ -23,6 +23,9 @@ final class TemplateRuntime: @unchecked Sendable {
     private var lastSend = Date.distantPast
     private var timer: DispatchSourceTimer?
     private var started = false
+    private var previewImage: CGImage?
+    private var previewAsked = Date.distantPast
+    private var previewMade = Date.distantPast
     static let tick = 1.0 / 30
 
     init(_ template: OutputTemplate) {
@@ -95,8 +98,22 @@ final class TemplateRuntime: @unchecked Sendable {
             if due { lastSend = now }
             lock.unlock()
             guard due else { return }
-            output.send(snapshot)
+            let composed = output.send(snapshot)
+            lock.lock()
+            let wanted = now.timeIntervalSince(previewAsked) < 2 && now.timeIntervalSince(previewMade) >= 0.2
+            if wanted { previewMade = now }
+            lock.unlock()
+            if wanted, let composed, let image = FrameTools.thumbnail(composed, width: 640) {
+                lock.lock(); previewImage = image; lock.unlock()
+            }
         }
+    }
+
+    /// The latest small copy of the composed picture. Asking for it turns the preview on (about five a second).
+    func preview() -> CGImage? {
+        lock.lock(); defer { lock.unlock() }
+        previewAsked = Date()
+        return previewImage
     }
 
     /// For status and the control API.
