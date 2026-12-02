@@ -3,9 +3,12 @@ import UniformTypeIdentifiers
 
 /// Setup > Virtual cameras: each fixed USB camera that follows a person by cropping its picture
 /// and goes out over NDI. Every choice is a switch, a menu or a control, and takes effect at once;
-/// the live status under each camera says what the capture box and the NDI output are doing.
+/// the live status under the camera says what the capture box and the NDI output are doing.
+/// With many cameras, a short list (name, input, capture and NDI state) picks which one is open
+/// below it, so the page doesn't grow with each camera.
 struct VirtualCamerasSetup: View {
     @EnvironmentObject var store: ConfigStore
+    @ObservedObject private var selection = VirtualCameraSelectionStore.shared
     @State private var devices: [CaptureDeviceInfo] = []
 
     var body: some View {
@@ -14,11 +17,11 @@ struct VirtualCamerasSetup: View {
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .top, spacing: T.s4) {
                 cameras.frame(minWidth: 640, idealWidth: 700, maxWidth: 760, alignment: .leading)
-                if !store.config.virtualCameras.isEmpty { appCards.frame(minWidth: 380, idealWidth: 440, maxWidth: 440, alignment: .leading) }
+                appCards.frame(minWidth: 380, idealWidth: 440, maxWidth: 440, alignment: .leading)
             }
             VStack(alignment: .leading, spacing: T.s4) {
                 cameras.frame(maxWidth: 760, alignment: .leading)
-                if !store.config.virtualCameras.isEmpty { appCards.frame(maxWidth: 760, alignment: .leading) }
+                appCards.frame(maxWidth: 760, alignment: .leading)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -26,24 +29,31 @@ struct VirtualCamerasSetup: View {
     }
 
     private var cameras: some View {
-        VStack(alignment: .leading, spacing: T.s4) {
-            if store.config.virtualCameras.isEmpty {
-                Card {
-                    Text(devices.isEmpty ? "No virtual cameras yet. Add one, then pick a capture device (plug in the capture box and press Refresh devices) or an NDI source."
-                                         : "No virtual cameras yet. Add one to start.")
-                        .font(.sans(13)).foregroundStyle(T.inkMuted)
-                }
-                .frame(maxWidth: 760, alignment: .leading)
-            }
-            ForEach(store.config.virtualCameras) { cam in
-                VirtualCameraCard(cam: cam, devices: devices).frame(maxWidth: 760, alignment: .leading)
-            }
+        let cams = store.config.virtualCameras
+        let current = VirtualCameraSelection.resolve(selection.setup, among: cams.map(\.id))
+        return VStack(alignment: .leading, spacing: T.s4) {
             HStack(spacing: T.s2) {
                 Button { add() } label: { Label("Add a virtual camera", systemImage: "plus") }
                     .buttonStyle(CueButton(kind: .primary))
                 Button { devices = CaptureFeed.devices() } label: { Label("Refresh devices", systemImage: "arrow.clockwise") }
                     .buttonStyle(CueButton())
                 Text(tr("\(devices.count) capture device\(devices.count == 1 ? "" : "s") found", es: "\(devices.count) capturadora\(devices.count == 1 ? "" : "s") encontrada\(devices.count == 1 ? "" : "s")")).font(.sans(12)).foregroundStyle(T.inkSubtle)
+            }
+            if cams.isEmpty {
+                Card {
+                    Text(devices.isEmpty ? "No virtual cameras yet. Add one, then pick a capture device (plug in the capture box and press Refresh devices) or an NDI source."
+                                         : "No virtual cameras yet. Add one to start.")
+                        .font(.sans(13)).foregroundStyle(T.inkMuted)
+                }
+                .frame(maxWidth: 760, alignment: .leading)
+            } else {
+                VirtualCameraListBox(ids: cams.map(\.id), selected: current, maxHeight: 248) { selection.setup = $0 } row: { id in
+                    if let cam = cams.first(where: { $0.id == id }) { VirtualCameraSetupRow(cam: cam, devices: devices) }
+                }
+                .frame(maxWidth: 760, alignment: .leading)
+                if let cam = cams.first(where: { $0.id == current }) {
+                    VirtualCameraCard(cam: cam, devices: devices).id(cam.id).frame(maxWidth: 760, alignment: .leading)
+                }
             }
             Text(tr("Only external capture devices are offered: this Mac's own camera can't be sent out as an NDI source.", es: "Solo se ofrecen capturadoras externas: la cámara propia de esta Mac no puede salir como fuente NDI."))
                 .font(.sans(12)).foregroundStyle(T.inkSubtle)
@@ -66,6 +76,7 @@ struct VirtualCamerasSetup: View {
             cam.deviceName = devices.first?.name
             if devices.isEmpty { cam.ndiSource = "" }
             $0.virtualCameras.append(cam)
+            selection.setup = cam.id          // open the new one to set it up
         }
     }
 }

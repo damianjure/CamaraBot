@@ -421,6 +421,59 @@ final class VirtualHealthTests: XCTestCase {
                                     shot: "waist", phase: "following", zoomLimited: false, maxZoom: 1.25, crop: .full)
     }
 
+    override func setUp() { Lang.chosen = .en }
+    override func tearDown() { Lang.chosen = nil }
+
+    func testSpanishNoticeFaultsAndEnglishFallback() {
+        Lang.chosen = .es
+        XCTAssertEqual(VirtualHealth.problems(status(live: false), age: 30), ["sin imagen del dispositivo de captura"])
+        XCTAssertEqual(VirtualHealth.problems(status(out: false), age: 30), ["no está enviando por NDI"])
+        XCTAssertEqual(VirtualHealth.problems(status(missing: true), age: 30), ["NDI no está instalado en esta Mac"])
+        XCTAssertEqual(VirtualHealth.problems(status(sent: 1000, dropped: 100), age: 30), ["perdiendo cuadros (10%)"])
+        XCTAssertEqual(VirtualHealth.problems(status(live: false, problem: "Source NDI Displays OND", out: true), age: 30), ["Source NDI Displays OND"])
+        Lang.chosen = .en
+        XCTAssertEqual(VirtualHealth.problems(status(out: false), age: 30), ["not sending over NDI"])
+    }
+
+    func testBlockedCameraNoticeIsLocalizedWithoutChangingMachineProblem() {
+        var cam = VirtualCamera(device: "", ndiName: "Tracked")
+        cam.ndiSource = "MAC (Tracked)"
+        let runtime = VirtualCameraRuntime(cam, config: CueConfig())
+        Lang.chosen = .es
+        let s = runtime.status()
+        XCTAssertEqual(s.problem, "This camera is set to take its own NDI output as its input. Pick the source your switcher or vMix sends.")
+        XCTAssertEqual(VirtualHealth.problems(s, age: 30), ["Esta cámara está configurada para usar su propia salida NDI como entrada. Elegí la fuente que envía tu switcher o vMix."])
+        Lang.chosen = .en
+        XCTAssertEqual(VirtualHealth.problems(runtime.status(), age: 30), [s.problem!])
+    }
+
+    func testInputProblemKeepsMachineTextAndNamesAcrossLanguageChanges() {
+        let source = "MAC (NDI Displays OND)"
+        let fault = InputProblem("The NDI source \"\(source)\" can't be opened.", es: "No se puede abrir la fuente NDI \"\(source)\".")
+        Lang.chosen = .es
+        XCTAssertEqual(fault.english, "The NDI source \"MAC (NDI Displays OND)\" can't be opened.")
+        XCTAssertEqual(fault.display, "No se puede abrir la fuente NDI \"MAC (NDI Displays OND)\".")
+        Lang.chosen = .en
+        XCTAssertEqual(fault.display, fault.english)
+    }
+
+    func testNoticePrefersPresentationWithoutChangingMachineProblem() {
+        var s = status(live: false, problem: "The video file can't be read.")
+        s.displayProblem = "No se puede leer el archivo de video."
+        XCTAssertEqual(VirtualHealth.problems(s, age: 30), ["No se puede leer el archivo de video."])
+        XCTAssertEqual(s.problem, "The video file can't be read.")
+        s.displayProblem = nil
+        XCTAssertEqual(VirtualHealth.problems(s, age: 30), ["The video file can't be read."])
+    }
+
+    func testNewFeedsHaveNoProblemOrPresentation() {
+        let feeds: [VideoInput] = [NDIInputFeed(source: "NDI Displays OND"), VideoFileFeed(path: "/not-opened"), CaptureFeed(deviceID: "not-opened")]
+        for feed in feeds {
+            XCTAssertNil(feed.problem)
+            XCTAssertNil(feed.displayProblem)
+        }
+    }
+
     func testHealthyCameraHasNoProblems() {
         XCTAssertEqual(VirtualHealth.problems(status(), age: 60), [])
     }

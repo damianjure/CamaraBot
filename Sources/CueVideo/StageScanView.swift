@@ -47,6 +47,9 @@ struct StageScanWindow: View {
                         if scan.running {
                             ProgressView().controlSize(.small)
                             Text(scan.progress).font(.sans(12)).foregroundStyle(T.inkMuted)
+                        } else if !scan.switcherConnected {
+                            Text(tr("No camera will move: the switcher isn't connected, so there's no way to tell which cameras are on Live.", es: "Ninguna cámara se va a mover: el switcher no está conectado, así que no se sabe qué cámaras están en Live."))
+                                .font(.sans(12)).foregroundStyle(T.warning).fixedSize(horizontal: false, vertical: true)
                         } else if ready == 0 {
                             Text("No camera is free to scan right now.").font(.sans(12)).foregroundStyle(T.warning)
                         } else {

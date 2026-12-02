@@ -31,6 +31,18 @@ executable is still `CueVideo` and the bundle ID is still `com.churchfront.cuevi
 the Swift package, targets and folders keep their CueVideo names, so existing setups,
 permissions and scripts keep working.
 
+## Editing a free template
+
+In **Templates**, use a background image or no background to place each window
+freely. Drag its numbered bar to move it, or select it and drag a corner to
+resize it. The outline shows the proposed position during the drag; the layout
+is applied when you release. Drag inside the window to frame the camera picture,
+not to move the window. The selected window also has position and size sliders.
+
+**Enlarge** opens the same editor in a larger preview without changing the
+output resolution. Use **Done** or Escape to return. Imported PNG frames still
+get their fixed windows from the transparent openings in the frame.
+
 ## Setup file
 
 Everything set up in the app is saved as plain JSON in
@@ -196,8 +208,9 @@ Churchfront Video shows "waiting for control" when this happens; close the other
 VISCA cameras, then
 `CUEVIDEO_HOST=127.0.0.1 CUEVIDEO_FAKECAMS=127.0.0.1 CUEVIDEO_SELFTEST=1 CUEVIDEO_SNAPSHOT=<folder> "./Churchfront Video.app/Contents/MacOS/CueVideo"`
 runs every command, prints the state after each, and writes screenshots. Self-tests
-never write to the setup file. Never run the self-test against a switcher that is
-live on a service.
+never write to the setup file. Their diagnostics go to `~/Library/Logs/CueVideo/cuevideo-selftest.log`,
+separate from the normal `cuevideo.log` and its run marker. Never run the self-test against a switcher
+that is live on a service.
 
 Keys: 1 to 0 put that source-row tile on Next, Shift plus a number cuts it to Live,
 Space cuts, Return fades, arrows move the camera on Next.

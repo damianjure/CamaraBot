@@ -90,7 +90,11 @@ final class VirtualOutput: @unchecked Sendable {
         lock.lock(); pending = nil; lock.unlock()
         queue.async { [self] in
             closed = true
-            if let s = sender { ndi_send_close(s); sender = nil }
+            if let s = sender {
+                ndi_send_close(s)
+                sender = nil
+                AppLog.shared.info("ndi", "sender closed: \(name)")
+            }
             pool = nil
             bgraPool = nil
             if let t = transfer { VTPixelTransferSessionInvalidate(t); transfer = nil }
@@ -108,6 +112,12 @@ final class VirtualOutput: @unchecked Sendable {
         let s = name.withCString { n in (groups ?? "").withCString { ndi_send_open_groups(n, $0) } }
         lock.lock(); runtimeMissing = s == nil; lock.unlock()
         sender = s
+        // Logging is asynchronous: returning at once, as a render must.
+        if s != nil {
+            AppLog.shared.info("ndi", "sender open: \(name)")
+        } else {
+            AppLog.shared.senderFailed(name, "the NDI runtime could not open it (NDI Tools not installed?)")
+        }
         return s
     }
 
@@ -149,6 +159,8 @@ final class VirtualOutput: @unchecked Sendable {
         composeMs = Self.smoothed(composeMs, Double(t1 - t0) / 1e6)
         sendMs = Self.smoothed(sendMs, Double(t2 - t1) / 1e6)
         lock.unlock()
+        let spent = Double(t2 - t0) / 1e6
+        if spent > AppLog.slowFrameMs { AppLog.shared.slowFrame(name, spent) }
     }
 
     /// A running average that settles in about twenty samples; the first sample is taken as it is.

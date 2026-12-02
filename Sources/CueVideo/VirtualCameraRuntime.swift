@@ -92,14 +92,19 @@ final class VirtualCameraRuntime: @unchecked Sendable {
         guard !started else { return }
         started = true
         // A camera fed by its own output would never settle: it stays closed and says why.
-        guard blocked == nil else { return }
+        guard blocked == nil else {
+            AppLog.shared.warning("camera", "not started \(camera.name): \(blocked ?? "")")
+            return
+        }
         acquire()
         subscription = feed.subscribe { [weak self] pixels in self?.handle(pixels) }
+        AppLog.shared.info("camera", "start \(camera.name), NDI \(camera.ndiName)")
     }
 
     func stop() {
         guard started else { return }
         started = false
+        AppLog.shared.info("camera", "stop \(camera.name)")
         if let subscription { feed.unsubscribe(subscription) }
         subscription = nil
         if blocked == nil { relinquish() }
@@ -232,6 +237,8 @@ final class VirtualCameraRuntime: @unchecked Sendable {
         var detectMs = 0.0
         /// Instrumentation: ms on the shared capture thread per frame (whole handler), of which the detection thumbnail; and the render queue's compose and NDI-send ms.
         var captureMs = 0.0, thumbMs = 0.0, composeMs = 0.0, sendMs = 0.0
+        /// Localized notice text; `problem` remains the machine-readable value.
+        var displayProblem: String? = nil
     }
 
     /// Cameras on one device share a single capture, opened with the first camera's format. Say so
@@ -253,11 +260,17 @@ final class VirtualCameraRuntime: @unchecked Sendable {
         let (frameMs, detectMs, captureMs, thumbMs) = (self.frameMs, self.detectMs, self.captureMs, self.thumbMs)
         let recent = dropWindow.add(now: Date(), sent: o.sent, dropped: o.dropped)
         lock.unlock()
-        return Status(name: camera.name, ndiName: camera.ndiName, input: feed.shape, captureLive: blocked == nil && feed.live, problem: blocked ?? feed.problem ?? sharedFormatNote,
+        var status = Status(name: camera.name, ndiName: camera.ndiName, input: feed.shape, captureLive: blocked == nil && feed.live, problem: blocked ?? feed.problem ?? sharedFormatNote,
                       outputLive: o.live, sent: o.sent, dropped: o.dropped, recentSent: recent.sent, recentDropped: recent.dropped,
                       runtimeMissing: o.runtimeMissing,
                       mode: m, shot: shot, phase: mode == .follow ? phase : "-", zoomLimited: limited, maxZoom: zoom, crop: motion.currentGoal, frameMs: o.composeMs + o.sendMs, detectMs: detectMs,
                       captureMs: captureMs, thumbMs: thumbMs, composeMs: o.composeMs, sendMs: o.sendMs)
+        if let blocked {
+            status.displayProblem = tr(blocked, es: "Esta cámara está configurada para usar su propia salida NDI como entrada. Elegí la fuente que envía tu switcher o vMix.")
+        } else {
+            status.displayProblem = feed.displayProblem
+        }
+        return status
     }
 
     // MARK: Frames (capture thread)
@@ -368,6 +381,8 @@ final class VirtualCameras {
     static let shared = VirtualCameras()
     private var runtimes: [UUID: VirtualCameraRuntime] = [:]
     private var subscription: AnyCancellable?
+    /// The cameras running before the last change, so a change is one line and a re-read is none.
+    private var running: [String] = []
 
     /// Called once at launch.
     func attach(_ store: ConfigStore) {
@@ -410,6 +425,11 @@ final class VirtualCameras {
                 runtimes[id] = r
                 r.start()
             }
+        }
+        let names = all.map(\.camera.name)
+        if names != running {
+            running = names
+            AppLog.shared.info("camera", "running: " + (names.isEmpty ? "none" : names.joined(separator: ", ")))
         }
     }
 

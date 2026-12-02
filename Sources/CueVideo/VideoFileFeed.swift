@@ -11,14 +11,15 @@ final class VideoFileFeed: VideoInput, @unchecked Sendable {
     private var subscribers: [UUID: (CVPixelBuffer) -> Void] = [:]
     private var generation = 0
     private var _live = false
-    private var _problem: String?
+    private var _problem: InputProblem?
     private var _shape = ""
     private var _rate: (n: Int32, d: Int32) = (30, 1)
 
     init(path: String) { self.path = path }
 
     var live: Bool { lock.lock(); defer { lock.unlock() }; return _live }
-    var problem: String? { lock.lock(); defer { lock.unlock() }; return _problem }
+    var problem: String? { lock.lock(); defer { lock.unlock() }; return _problem?.english }
+    var displayProblem: String? { lock.lock(); defer { lock.unlock() }; return _problem?.display }
     var shape: String { lock.lock(); defer { lock.unlock() }; return _shape }
     var frameRate: (n: Int32, d: Int32) { lock.lock(); defer { lock.unlock() }; return _rate }
 
@@ -42,20 +43,20 @@ final class VideoFileFeed: VideoInput, @unchecked Sendable {
 
     private func current(_ gen: Int) -> Bool { lock.lock(); defer { lock.unlock() }; return generation == gen }
 
-    private func fail(_ text: String) {
-        lock.lock(); _live = false; _problem = text; lock.unlock()
+    private func fail(_ problem: InputProblem) {
+        lock.lock(); _live = false; _problem = problem; lock.unlock()
     }
 
     /// The loop: open the clip, hand out its frames on time, start over at the end.
     private func play(_ gen: Int) {
         let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
         guard FileManager.default.fileExists(atPath: url.path) else {
-            fail("The video file \"\((path as NSString).lastPathComponent)\" isn't there.")
+            fail(InputProblem("The video file \"\((path as NSString).lastPathComponent)\" isn't there.", es: "No se encuentra el archivo de video \"\((path as NSString).lastPathComponent)\"."))
             return
         }
         let asset = AVURLAsset(url: url)
         guard let track = asset.tracks(withMediaType: .video).first else {
-            fail("\"\((path as NSString).lastPathComponent)\" has no video that can be read.")
+            fail(InputProblem("\"\((path as NSString).lastPathComponent)\" has no video that can be read.", es: "\"\((path as NSString).lastPathComponent)\" no tiene video que se pueda leer."))
             return
         }
         let size = track.naturalSize.applying(track.preferredTransform)
@@ -67,15 +68,15 @@ final class VideoFileFeed: VideoInput, @unchecked Sendable {
         lock.unlock()
 
         while current(gen) {
-            guard let reader = try? AVAssetReader(asset: asset) else { fail("The video file can't be opened."); return }
+            guard let reader = try? AVAssetReader(asset: asset) else { fail(InputProblem("The video file can't be opened.", es: "No se puede abrir el archivo de video.")); return }
             let out = AVAssetReaderTrackOutput(track: track, outputSettings: [
                 kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
                 kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any],
             ])
             out.alwaysCopiesSampleData = false
-            guard reader.canAdd(out) else { fail("The video file can't be read."); return }
+            guard reader.canAdd(out) else { fail(InputProblem("The video file can't be read.", es: "No se puede leer el archivo de video.")); return }
             reader.add(out)
-            guard reader.startReading() else { fail("The video file can't be read."); return }
+            guard reader.startReading() else { fail(InputProblem("The video file can't be read.", es: "No se puede leer el archivo de video.")); return }
 
             let began = DispatchTime.now().uptimeNanoseconds
             var first: Double?
@@ -97,7 +98,7 @@ final class VideoFileFeed: VideoInput, @unchecked Sendable {
             }
             reader.cancelReading()
             // An empty clip would spin: stop with a reason instead.
-            if first == nil, current(gen) { fail("The video file has no frames."); return }
+            if first == nil, current(gen) { fail(InputProblem("The video file has no frames.", es: "El archivo de video no tiene cuadros.")); return }
         }
     }
 }

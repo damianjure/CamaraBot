@@ -1,30 +1,202 @@
 import SwiftUI
 
-/// Operate page: one tile per running virtual camera. It shows the whole captured picture with the
-/// crop drawn on it (what goes out over NDI), and the buttons to steer it: the shot to follow
-/// (Close, Waist, Full), Follow, Wide and Hold.
+/// Operate page: a short list of the running virtual cameras (and templates) with its own scroll,
+/// and below or beside it the one selected: the whole captured picture with the crop drawn on it
+/// (what goes out over NDI), and the buttons to steer it: the shot to follow (Close, Waist, Full),
+/// Follow, Wide and Hold. The list is bounded, so many cameras never push Next, Live and the
+/// camera controls off the screen, and nothing runs off the right edge.
 struct VirtualOperatorStrip: View {
-    /// Large: a grid of big cards that grows with the cameras (Operate without a switcher).
-    /// Small: one row of compact tiles that scrolls sideways (under the switcher's sources).
+    /// Large: Operate without a switcher, with room for a taller list and a big picture.
+    /// Small: under the switcher's sources, where height is tight.
     var large = false
     @EnvironmentObject var store: ConfigStore
+    @ObservedObject private var selection = VirtualCameraSelectionStore.shared
 
     var body: some View {
         let cams = store.config.virtualCameras.filter(\.enabled)
         let templates = store.config.templates.filter(\.enabled)
-        if !cams.isEmpty || !templates.isEmpty {
-            if large {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 420), spacing: T.s3, alignment: .top)], alignment: .leading, spacing: T.s3) {
-                    ForEach(cams) { cam in VirtualOperatorTile(cam: cam, large: true) }
-                    ForEach(templates) { t in TemplateOperatorTile(template: t, width: 420) }
-                }
-            } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: T.s4) {
-                        ForEach(cams) { cam in VirtualOperatorTile(cam: cam, large: false) }
-                        ForEach(templates) { t in TemplateOperatorTile(template: t, width: 260) }
+        let ids = cams.map(\.id) + templates.map(\.id)
+        if !ids.isEmpty {
+            let current = VirtualCameraSelection.resolve(selection.operate, among: ids)
+            let list = VirtualCameraListBox(ids: ids, selected: current, maxHeight: large ? 320 : 132) { selection.operate = $0 } row: { id in
+                if let cam = cams.first(where: { $0.id == id }) {
+                    VirtualCameraOperateRow(cam: cam)
+                } else if let t = templates.first(where: { $0.id == id }) {
+                    HStack(spacing: T.s2) {
+                        Text(t.name).font(.sans(13, .semibold)).foregroundStyle(T.ink).lineLimit(1)
+                        TallyBadge(ndiName: t.ndiName)
+                        Spacer(minLength: T.s2)
+                        Text(tr("Template", es: "Plantilla")).font(.sans(12)).foregroundStyle(T.inkSubtle)
                     }
                 }
+            }
+            let editor = Group {
+                if let cam = cams.first(where: { $0.id == current }) {
+                    VirtualOperatorTile(cam: cam, large: large)
+                        .id(cam.id)
+                } else if let t = templates.first(where: { $0.id == current }) {
+                    TemplateOperatorTile(template: t, width: large ? 420 : 260)
+                        .id(t.id)
+                }
+            }
+            VStack(alignment: .leading, spacing: T.s3) {
+                Picker("", selection: $selection.operateMode) {
+                    ForEach(OperateViewMode.allCases) { Text($0.label).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: 320)
+                .help(tr("List: one camera to steer. All screens: every camera at once.", es: "Lista: una cámara para manejar. Todas las pantallas: todas las cámaras a la vez."))
+                switch selection.operateMode {
+                case .list:
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .top, spacing: T.s4) {
+                            list.frame(width: large ? 300 : 260)
+                            editor.frame(maxWidth: large ? 760 : .infinity, alignment: .leading)
+                        }
+                        VStack(alignment: .leading, spacing: T.s3) {
+                            list
+                            editor.frame(maxWidth: large ? 760 : .infinity, alignment: .leading)
+                        }
+                    }
+                case .allScreens:
+                    VirtualCameraAllScreens(cams: cams, templates: templates, selected: current, maxHeight: large ? 520 : 300) { id in
+                        selection.operate = id
+                        selection.operateMode = selection.operateMode.afterPickingATile
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+/// Operate, "All screens": every enabled camera and template as a small tile in an adaptive grid.
+/// The tiles shrink (down to a floor) so a handful fit without scrolling; the grid scrolls only past that.
+/// A tile has no steering buttons: clicking it selects it.
+struct VirtualCameraAllScreens: View {
+    let cams: [VirtualCamera]
+    let templates: [OutputTemplate]
+    let selected: UUID?
+    let maxHeight: CGFloat
+    let onPick: (UUID) -> Void
+    @State private var width: CGFloat = 0
+
+    var body: some View {
+        let count = cams.count + templates.count
+        let l = VirtualCameraGrid.layout(width: width, count: count, maxHeight: maxHeight)
+        let columns = Array(repeating: GridItem(.fixed(l.tileWidth), spacing: VirtualCameraGrid.spacing, alignment: .top), count: l.columns)
+        ScrollView(.vertical) {
+            LazyVGrid(columns: columns, alignment: .leading, spacing: VirtualCameraGrid.spacing) {
+                ForEach(cams) { cam in
+                    VirtualCameraScreenTile(cam: cam, selected: cam.id == selected, layout: l) { onPick(cam.id) }
+                }
+                ForEach(templates) { t in
+                    TemplateScreenTile(template: t, selected: t.id == selected, layout: l) { onPick(t.id) }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .scrollDisabled(!l.scrolls)
+        .frame(height: min(l.contentHeight, maxHeight))
+        .frame(maxWidth: .infinity)
+        .background(GeometryReader { g in Color.clear.preference(key: GridWidth.self, value: g.size.width) })
+        .onPreferenceChange(GridWidth.self) { if abs($0 - width) > 0.5 { width = $0 } }
+    }
+}
+
+private struct GridWidth: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
+/// The frame of one tile: the picture, then the name and the tally. The selected one is outlined.
+struct ScreenTileFrame<Picture: View>: View {
+    let name: String
+    let ndiName: String
+    let selected: Bool
+    let layout: VirtualCameraGrid.Layout
+    /// What is wrong, in amber: "No signal" and the like. Nil when nothing is.
+    let warning: (text: String, tone: VirtualCameraTone)?
+    let action: () -> Void
+    @ViewBuilder let picture: () -> Picture
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 0) {
+                ZStack {
+                    Color.black
+                    picture()
+                    if let warning {
+                        VirtualCameraStatusText(text: warning.text, tone: warning.tone)
+                            .padding(.horizontal, 6).padding(.vertical, 3)
+                            .background(Color.black.opacity(0.7))
+                    }
+                }
+                .frame(width: layout.tileWidth, height: layout.pictureHeight)
+                .clipped()
+                HStack(spacing: T.s1) {
+                    Text(name).font(.sans(12, .semibold)).foregroundStyle(T.ink).lineLimit(1)
+                    TallyBadge(ndiName: ndiName)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 6)
+                .frame(width: layout.tileWidth, height: VirtualCameraGrid.labelHeight, alignment: .leading)
+            }
+            .background(selected ? T.accentSoft : T.surface)
+            .overlay(Rectangle().stroke(selected ? T.accent : T.line, lineWidth: selected ? 2 : 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(name + (warning.map { ", " + $0.text } ?? ""))
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .help(tr("Select \(name) to steer it", es: "Elegir \(name) para manejarla"))
+    }
+}
+
+struct VirtualCameraScreenTile: View {
+    let cam: VirtualCamera
+    let selected: Bool
+    let layout: VirtualCameraGrid.Layout
+    let action: () -> Void
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+            let runtime = VirtualCameras.shared.runtime(for: cam.id)
+            let status = runtime?.status()
+            let summary = VirtualCameraSummary.make(cam, deviceFound: nil, live: status.map(VirtualCameraLive.init))
+            let warning: (text: String, tone: VirtualCameraTone)? = summary.needsAttention
+                ? (summary.headline ?? summary.capture.text, .warning)
+                : (status == nil ? (summary.capture.text, .neutral) : nil)
+            ScreenTileFrame(name: cam.name, ndiName: cam.ndiName, selected: selected, layout: layout, warning: warning, action: action) {
+                if let image = runtime?.preview() {
+                    Image(decorative: image, scale: 1).resizable().aspectRatio(contentMode: .fit)
+                }
+            }
+        }
+    }
+}
+
+struct TemplateScreenTile: View {
+    let template: OutputTemplate
+    let selected: Bool
+    let layout: VirtualCameraGrid.Layout
+    let action: () -> Void
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            let status = Templates.shared.runtime(for: template.id)?.status()
+            let warning: (text: String, tone: VirtualCameraTone)? = {
+                guard let status else { return (tr("Starting…", es: "Iniciando…"), .neutral) }
+                if status.runtimeMissing { return (tr("NDI not installed", es: "NDI no instalado"), .warning) }
+                if status.cellsLive.contains(false) { return (tr("No signal", es: "Sin señal"), .warning) }
+                return nil
+            }()
+            ScreenTileFrame(name: template.name, ndiName: template.ndiName, selected: selected, layout: layout, warning: warning, action: action) {
+                // The same preview as the selected-editor mode, but a tile click selects instead of dragging a window.
+                TemplatePreview(template: template, setCrop: { _, _ in }, maxWidth: layout.tileWidth)
+                    .allowsHitTesting(false)
             }
         }
     }
@@ -84,9 +256,16 @@ struct VirtualOperatorTile: View {
                 .background(RoundedRectangle(cornerRadius: T.rMD).fill(T.surface))
                 .overlay(RoundedRectangle(cornerRadius: T.rMD).stroke(T.line))
             } else {
-                HStack(alignment: .center, spacing: T.s4) {
-                    picture(runtime, status)
-                    info
+                // Beside the picture when there is room, under it when there isn't: never cut off at the right.
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .center, spacing: T.s4) {
+                        picture(runtime, status)
+                        info
+                    }
+                    VStack(alignment: .leading, spacing: T.s3) {
+                        picture(runtime, status)
+                        info
+                    }
                 }
             }
         }

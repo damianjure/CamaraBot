@@ -5,6 +5,33 @@ import ImageIO
 import UniformTypeIdentifiers
 @testable import CueVideo
 
+final class FreeTemplateGeometryTests: XCTestCase {
+    func testSmallWindowLeavesSeparateMoveAndCropTargets() {
+        let width = 28.0, height = 15.75
+        let controls = FreeTemplateGeometry.controls(width: width, height: height)
+        XCTAssertGreaterThan(controls.barHeight, 0)
+        XCTAssertLessThan(2 * controls.handleSize, width)
+        XCTAssertLessThan(max(controls.barHeight, controls.handleSize) + controls.handleSize, height)
+    }
+
+    func testMoveClampsWithoutChangingSize() {
+        let rect = CropRect(x: 0.25, y: 0.25, w: 0.5, h: 0.5)
+        XCTAssertEqual(FreeTemplateGeometry.move(rect, dx: 1, dy: -1),
+                       CropRect(x: 0.5, y: 0, w: 0.5, h: 0.5))
+    }
+
+    func testResizeAnchorsOppositeCornerAndStaysOnCanvas() {
+        let rect = CropRect(x: 0.25, y: 0.25, w: 0.5, h: 0.5)
+        XCTAssertEqual(FreeTemplateGeometry.resize(rect, dx: -1, dy: 1, left: true, top: false),
+                       CropRect(x: 0, y: 0.25, w: 0.75, h: 0.75))
+        let small = FreeTemplateGeometry.resize(rect, dx: -1, dy: -1, left: false, top: false)
+        XCTAssertEqual(small.x, rect.x)
+        XCTAssertEqual(small.y, rect.y)
+        XCTAssertEqual(small.w, 0.05, accuracy: 0.0001)
+        XCTAssertEqual(small.h, 0.05, accuracy: 0.0001)
+    }
+}
+
 /// Templates: windows laid out on one output, each showing a crop of an input.
 final class TemplateTests: XCTestCase {
     // MARK: Helpers

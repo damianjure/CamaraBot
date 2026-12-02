@@ -151,12 +151,19 @@ struct SetupTab: View {
                 Spacer()
             }
             if chosen.isEmpty {
-                Text("Nothing added yet, so the row shows every camera.").font(.sans(13)).foregroundStyle(T.inkMuted)
+                HStack(spacing: T.s2) {
+                    LinkPill()
+                    if let warning = SourcesStatus.emptyWarning(link: atem.link, configured: chosen.count) {
+                        Badge(text: warning, tone: .warning)
+                    }
+                    Text("Nothing added yet, so the row shows every camera.").font(.sans(13)).foregroundStyle(T.inkMuted)
+                }
             }
             ForEach(Array(chosen.enumerated()), id: \.element.input) { i, s in
                 HStack(spacing: T.s3) {
                     Text(i < 10 ? "\((i + 1) % 10)" : "").font(.sans(13, .bold)).foregroundStyle(T.inkSubtle).frame(width: 30, alignment: .leading)
-                    Text(atem.state.inputs[s.input]?.long ?? "Input \(s.input)").font(.sans(13)).lineLimit(1).frame(width: 200, alignment: .leading)
+                    Text(SourcesStatus.inputName(s.input, known: atem.state.inputs[s.input]?.long, switcherReportsInputs: !atem.state.inputs.isEmpty))
+                        .font(.sans(13)).lineLimit(1).frame(width: 200, alignment: .leading)
                     TextField(store.label(s.input, atem.state), text: Binding(
                         get: { s.label ?? "" },
                         set: { v in store.update { c in
@@ -318,6 +325,8 @@ struct SetupTab: View {
                     NSPasteboard.general.setString(store.url.path, forType: .string)
                 }
                 .buttonStyle(CueButton())
+                Button(tr("Open log folder", es: "Abrir carpeta del log")) { NSWorkspace.shared.open(AppLog.shared.folder) }
+                    .buttonStyle(CueButton())
             }
             if let e = store.fileError {
                 Text(tr("The file has a problem, so Churchfront Video is still using the last good setup: \(e)", es: "El archivo tiene un problema, así que Churchfront Video sigue usando la última configuración buena: \(e)"))
@@ -604,9 +613,8 @@ enum StatusReport {
         for d in s.dskFill.keys.sorted() {
             rows.append(("DSK \(d + 1)", "fill \(name(s.dskFill[d])), key \(name(s.dskCut[d]))" + ((s.dskOnAir[d] ?? false) ? ", ON AIR" : "")))
         }
-        if s.hasStreaming || s.hasRecording {
-            rows.append(("Stream and record", "\(s.hasStreaming ? (s.streaming ? "streaming" : "not streaming") : "no streaming"), \(s.hasRecording ? (s.recording ? "recording" : "not recording") : "no recording")"))
-        }
+        rows.append(("Stream and record", StreamRecordStatus.text(hasStreaming: s.hasStreaming, streaming: s.streaming,
+                                                                   hasRecording: s.hasRecording, recording: s.recording)))
         return rows
     }
 
