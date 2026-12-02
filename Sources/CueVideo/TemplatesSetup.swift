@@ -25,31 +25,56 @@ struct TemplatesSetup: View {
 struct TemplatesSection: View {
     let devices: [CaptureDeviceInfo]
     @EnvironmentObject var store: ConfigStore
+    @ObservedObject private var selection = TemplateSelectionStore.shared
 
     var body: some View {
+        let templates = store.config.templates
+        let openID = TemplateSelection.resolve(selection.selected, among: templates.map(\.id))
         VStack(alignment: .leading, spacing: T.s4) {
-            if store.config.templates.isEmpty {
+            // Add stays at the top, so it is reachable however tall the open template is.
+            Button { add() } label: { Label(tr("Add a template", es: "Agregar una plantilla"), systemImage: "plus") }
+                .buttonStyle(CueButton(kind: .primary))
+            if templates.isEmpty {
                 Card {
                     Text(tr("No templates yet. A template puts several pictures in one: a 2x2 or 4x4 grid, or your own PNG frame (made in Canva, for example), each window showing a crop of a camera.",
                             es: "Todavía no hay plantillas. Una plantilla junta varias imágenes en una: una grilla 2x2 o 4x4, o tu propio marco PNG (hecho en Canva, por ejemplo), y cada ventana muestra un recorte de una cámara."))
                         .font(.sans(13)).foregroundStyle(T.inkMuted)
                 }
             }
-            ForEach(store.config.templates) { t in
-                TemplateCard(template: t, devices: devices)
+            if TemplateListLayout.showsList(count: templates.count) {
+                VirtualCameraListBox(ids: templates.map(\.id), selected: openID, maxHeight: 220, onSelect: { selection.selected = $0 }) { id in
+                    if let t = templates.first(where: { $0.id == id }) { TemplateListRow(template: t) }
+                }
             }
-            Button { add() } label: { Label(tr("Add a template", es: "Agregar una plantilla"), systemImage: "plus") }
-                .buttonStyle(CueButton(kind: .primary))
+            if let t = templates.first(where: { $0.id == openID }) {
+                TemplateCard(template: t, devices: devices).id(t.id)
+            }
         }
     }
 
     private func add() {
         let n = store.config.templates.count + 1
-        store.update {
-            var t = OutputTemplate(name: "Template \(n)", ndiName: "Template \(n)", cells: OutputTemplate.grid(rows: 2, cols: 2))
-            for i in t.cells.indices { t.cells[i].ndiSource = "" }
-            $0.templates.append(t)
+        var t = OutputTemplate(name: "Template \(n)", ndiName: "Template \(n)", cells: OutputTemplate.grid(rows: 2, cols: 2))
+        for i in t.cells.indices { t.cells[i].ndiSource = "" }
+        let added = t
+        store.update { $0.templates.append(added) }
+        selection.selected = added.id
+    }
+}
+
+/// One short row of the template list: name, on/off, how many windows, and what it is doing.
+private struct TemplateListRow: View {
+    let template: OutputTemplate
+
+    var body: some View {
+        HStack(spacing: T.s3) {
+            Text(template.name).font(.sans(13, .semibold)).foregroundStyle(template.enabled ? T.ink : T.inkSubtle).lineLimit(1)
+            Text(TemplateListText.onOff(template.enabled)).font(.sans(11, .semibold)).foregroundStyle(template.enabled ? T.success : T.inkSubtle)
+            Text(TemplateListText.windowCount(template.cells.count)).font(.sans(11)).foregroundStyle(T.inkSubtle).lineLimit(1)
+            Spacer(minLength: T.s2)
+            TemplateStatus(id: template.id, ndiName: template.ndiName, compact: true)
         }
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -62,6 +87,32 @@ struct TemplateCard: View {
     @State private var nameDraft = ""
     @State private var ndiDraft = ""
     @State private var message: String?
+    @State private var selectedWindow: UUID?
+    @State private var enlarged = false
+    @State private var settingsOpen: Bool
+
+    init(template: OutputTemplate, devices: [CaptureDeviceInfo]) {
+        self.template = template
+        self.devices = devices
+        _settingsOpen = State(initialValue: TemplateSettingsDisclosure.defaultExpanded(windowCount: template.cells.count))
+    }
+
+    private var activeWindow: UUID? {
+        template.cells.first { $0.id == selectedWindow }?.id ?? template.cells.first?.id
+    }
+
+    private func updateCrop(_ id: UUID, _ crop: CropRect) {
+        edit { if let i = $0.cells.firstIndex(where: { $0.id == id }) { $0.cells[i].crop = crop } }
+    }
+
+    private func freeEditor(maxWidth: CGFloat) -> some View {
+        FreeTemplateEditor(template: template, maxWidth: maxWidth, selection: $selectedWindow, setCrop: updateCrop) { id, rect in
+            edit { t in
+                guard t.overlay == nil, let i = t.cells.firstIndex(where: { $0.id == id }) else { return }
+                t.cells[i].rect = rect
+            }
+        }
+    }
 
     private func edit(_ change: @escaping (inout OutputTemplate) -> Void) {
         store.update { c in
@@ -79,47 +130,85 @@ struct TemplateCard: View {
 
     private func note(_ s: String) -> some View { Text(s).font(.sans(12)).foregroundStyle(T.inkSubtle) }
 
+    /// Layout, background, output size and NDI name: set once, rarely touched again.
+    @ViewBuilder private var settings: some View {
+        labeled(tr("Layout", es: "Diseño")) {
+            Button("2x2") { edit { $0.useGrid(rows: 2, cols: 2) } }.buttonStyle(CueButton())
+            Button("4x4") { edit { $0.useGrid(rows: 4, cols: 4) } }.buttonStyle(CueButton())
+            Button(tr("Import a PNG frame…", es: "Importar un marco PNG…")) { importFrame() }.buttonStyle(CueButton())
+        }
+        if template.overlay != nil {
+            labeled("") {
+                note(tr("\(template.cells.count) window\(template.cells.count == 1 ? "" : "s") found in the frame. The frame is drawn on top.",
+                        es: "\(template.cells.count) ventana\(template.cells.count == 1 ? "" : "s") encontrada\(template.cells.count == 1 ? "" : "s") en el marco. El marco se dibuja encima."))
+                Button(tr("Remove frame", es: "Quitar marco")) { edit { $0.overlay = nil } }.buttonStyle(CueButton())
+            }
+        }
+        labeled(tr("Background", es: "Fondo")) {
+            Button(template.background == nil ? tr("Choose a picture…", es: "Elegir una imagen…") : tr("Change picture…", es: "Cambiar imagen…")) { chooseBackground() }.buttonStyle(CueButton())
+            if template.background != nil { Button(tr("Remove", es: "Quitar")) { edit { $0.background = nil } }.buttonStyle(CueButton()) }
+        }
+        labeled(tr("Output size", es: "Tamaño de salida")) {
+            Segments(items: [("1080p", OutputSize.p1080), ("720p", OutputSize.p720)],
+                     selection: Binding(get: { template.output }, set: { v in edit { $0.output = v } }))
+        }
+        labeled(tr("NDI name", es: "Nombre NDI")) {
+            TextField(tr("NDI name", es: "Nombre NDI"), text: $ndiDraft).textFieldStyle(CueFieldStyle()).frame(width: 220).onSubmit { commitNDI() }
+            note(tr("Seen in vMix and Zoom as \"<this Mac> (\(template.ndiName))\".", es: "Se ve en vMix y Zoom como \"<esta Mac> (\(template.ndiName))\"."))
+        }
+    }
+
     var body: some View {
         Card {
             HStack(spacing: T.s3) {
                 Toggle("", isOn: Binding(get: { template.enabled }, set: { v in edit { $0.enabled = v } }))
                     .toggleStyle(.switch).controlSize(.small).labelsHidden()
-                TextField("Name", text: $nameDraft).textFieldStyle(CueFieldStyle()).frame(width: 220).onSubmit { commitName() }
-                Text(template.enabled ? "On" : "Off").font(.sans(12, .semibold)).foregroundStyle(template.enabled ? T.success : T.inkSubtle)
+                TextField(tr("Name", es: "Nombre"), text: $nameDraft).textFieldStyle(CueFieldStyle()).frame(width: 220).onSubmit { commitName() }
+                Text(TemplateListText.onOff(template.enabled)).font(.sans(12, .semibold)).foregroundStyle(template.enabled ? T.success : T.inkSubtle)
                 Spacer(minLength: 0)
                 IconButton(icon: "trash", help: tr("Remove \(template.name)", es: "Quitar \(template.name)")) { store.update { $0.templates.removeAll { $0.id == template.id } } }
             }
 
-            labeled(tr("Layout", es: "Diseño")) {
-                Button("2x2") { edit { $0.useGrid(rows: 2, cols: 2) } }.buttonStyle(CueButton())
-                Button("4x4") { edit { $0.useGrid(rows: 4, cols: 4) } }.buttonStyle(CueButton())
-                Button(tr("Import a PNG frame…", es: "Importar un marco PNG…")) { importFrame() }.buttonStyle(CueButton())
-            }
-            if template.overlay != nil {
-                labeled("") {
-                    note(tr("\(template.cells.count) window\(template.cells.count == 1 ? "" : "s") found in the frame. The frame is drawn on top.",
-                            es: "\(template.cells.count) ventana\(template.cells.count == 1 ? "" : "s") encontrada\(template.cells.count == 1 ? "" : "s") en el marco. El marco se dibuja encima."))
-                    Button(tr("Remove frame", es: "Quitar marco")) { edit { $0.overlay = nil } }.buttonStyle(CueButton())
+            if template.overlay == nil {
+                HStack {
+                    note(tr("Drag the numbered bar to move, a corner to resize, or inside to frame the picture.",
+                            es: "Arrastrá la barra numerada para mover, una esquina para cambiar el tamaño o adentro para encuadrar."))
+                    Spacer(minLength: 0)
+                    Button(tr("Enlarge", es: "Ampliar")) { enlarged = true }.buttonStyle(CueButton())
                 }
+                freeEditor(maxWidth: 560)
+                    .sheet(isPresented: $enlarged) {
+                        VStack(alignment: .leading, spacing: T.s3) {
+                            HStack {
+                                Text(template.name).font(.headline)
+                                Spacer()
+                                Button(tr("Done", es: "Listo")) { enlarged = false }.keyboardShortcut(.cancelAction)
+                            }
+                            if template.overlay == nil { freeEditor(maxWidth: 1000) }
+                        }
+                        .padding()
+                        .frame(idealWidth: 1000)
+                    }
+            } else {
+                TemplatePreview(template: template, setCrop: updateCrop)
             }
-            labeled(tr("Background", es: "Fondo")) {
-                Button(template.background == nil ? tr("Choose a picture…", es: "Elegir una imagen…") : tr("Change picture…", es: "Cambiar imagen…")) { chooseBackground() }.buttonStyle(CueButton())
-                if template.background != nil { Button(tr("Remove", es: "Quitar")) { edit { $0.background = nil } }.buttonStyle(CueButton()) }
-            }
-            if let message { labeled("") { note(message).foregroundStyle(T.warning) } }
+            TemplateStatus(id: template.id, ndiName: template.ndiName)
 
-            labeled(tr("Output size", es: "Tamaño de salida")) {
-                Segments(items: [("1080p", OutputSize.p1080), ("720p", OutputSize.p720)],
-                         selection: Binding(get: { template.output }, set: { v in edit { $0.output = v } }))
+            DisclosureGroup(isExpanded: $settingsOpen) {
+                VStack(alignment: .leading, spacing: T.s3) { settings }.padding(.top, T.s2)
+            } label: {
+                Text(tr("Settings", es: "Ajustes")).font(.sans(12, .semibold)).foregroundStyle(T.inkMuted)
             }
-            labeled("NDI name") {
-                TextField("NDI name", text: $ndiDraft).textFieldStyle(CueFieldStyle()).frame(width: 220).onSubmit { commitNDI() }
-                note(tr("Seen in vMix and Zoom as \"<this Mac> (\(template.ndiName))\".", es: "Se ve en vMix y Zoom como \"<esta Mac> (\(template.ndiName))\"."))
-            }
+            // An import problem stays visible even with Settings folded away.
+            if let message { note(message).foregroundStyle(T.warning) }
 
             Divider()
             ForEach(Array(template.cells.enumerated()), id: \.element.id) { index, cell in
+                let open = cell.id == activeWindow
                 CellRow(index: index, cell: cell, devices: devices, freePlacement: template.overlay == nil,
+                        expanded: open, output: template.output,
+                        showGeometry: template.overlay == nil && open,
+                        select: { selectedWindow = cell.id },
                         edit: { change in edit { if let i = $0.cells.firstIndex(where: { $0.id == cell.id }) { change(&$0.cells[i]) } } },
                         remove: { edit { t in t.cells.removeAll { $0.id == cell.id } } })
             }
@@ -128,11 +217,6 @@ struct TemplateCard: View {
                     Label(tr("Add a window", es: "Agregar una ventana"), systemImage: "plus")
                 }.buttonStyle(CueButton())
             }
-
-            TemplatePreview(template: template) { id, crop in
-                edit { if let i = $0.cells.firstIndex(where: { $0.id == id }) { $0.cells[i].crop = crop } }
-            }
-            TemplateStatus(id: template.id, ndiName: template.ndiName)
         }
         .onAppear { nameDraft = template.name; ndiDraft = template.ndiName }
         .onChange(of: template.name) { _, v in nameDraft = v }
@@ -193,6 +277,11 @@ private struct CellRow: View {
     let cell: TemplateCell
     let devices: [CaptureDeviceInfo]
     let freePlacement: Bool
+    /// Only the selected window shows its input and sliders; the others are one line that selects on click.
+    let expanded: Bool
+    let output: OutputSize
+    let showGeometry: Bool
+    let select: () -> Void
     let edit: (@escaping (inout TemplateCell) -> Void) -> Void
     let remove: () -> Void
 
@@ -213,10 +302,30 @@ private struct CellRow: View {
     }
 
     var body: some View {
+        if expanded { fullRow } else { summaryRow }
+    }
+
+    private var summaryRow: some View {
+        HStack(spacing: T.s3) {
+            Button(action: select) {
+                HStack(spacing: T.s3) {
+                    Text(TemplateWindowSummary.line(index: index, cell: cell, deviceName: device?.name, output: output))
+                        .font(.sans(12)).foregroundStyle(T.inkMuted).lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(tr("Select window \(index + 1)", es: "Elegir la ventana \(index + 1)"))
+            if freePlacement { IconButton(icon: "trash", help: tr("Remove window \(index + 1)", es: "Quitar ventana \(index + 1)")) { remove() } }
+        }
+    }
+
+    private var fullRow: some View {
         VStack(alignment: .leading, spacing: T.s2) {
             HStack(spacing: T.s3) {
                 Text("\(index + 1)").font(.sans(12, .semibold)).foregroundStyle(T.inkMuted).frame(width: 24, alignment: .leading)
-                Segments(items: [("USB", CellInput.usb), ("NDI", CellInput.ndi), ("File", CellInput.file)],
+                Segments(items: [("USB", CellInput.usb), ("NDI", CellInput.ndi), (tr("File", es: "Archivo"), CellInput.file)],
                          selection: Binding(get: { kind }, set: { k in edit {
                             $0.ndiSource = k == .ndi ? ($0.ndiSource ?? "") : nil
                             $0.videoFile = k == .file ? ($0.videoFile ?? "") : nil
@@ -224,13 +333,13 @@ private struct CellRow: View {
                          } }))
                 switch kind {
                 case .usb:
-                    MenuField(text: device?.name ?? "Choose a device", width: 220) {
+                    MenuField(text: device?.name ?? tr("Choose a device", es: "Elegir un dispositivo"), width: 220) {
                         ForEach(devices, id: \.id) { d in Button(d.name) { edit { $0.device = d.id; $0.deviceName = d.name } } }
                     }
                 case .ndi:
-                    NDIPicker(selection: cell.inputSource, none: "Choose a source") { v in edit { $0.ndiSource = v ?? "" } }.frame(width: 220)
+                    NDIPicker(selection: cell.inputSource, none: tr("Choose a source", es: "Elegir una fuente")) { v in edit { $0.ndiSource = v ?? "" } }.frame(width: 220)
                 case .file:
-                    Button(cell.videoFile.flatMap { $0.isEmpty ? nil : ($0 as NSString).lastPathComponent } ?? "Choose a file…") { chooseFile() }
+                    Button(cell.videoFile.flatMap { $0.isEmpty ? nil : ($0 as NSString).lastPathComponent } ?? tr("Choose a file…", es: "Elegir un archivo…")) { chooseFile() }
                         .buttonStyle(CueButton(kind: .secondary))
                 }
                 Spacer(minLength: 0)
@@ -241,7 +350,7 @@ private struct CellRow: View {
                 slider(tr("Left–right", es: "Izq–der"), value: panX, range: 0...1) { setCrop(zoom: zoom, panX: $0, panY: panY) }
                 slider(tr("Up–down", es: "Arriba–abajo"), value: panY, range: 0...1) { setCrop(zoom: zoom, panX: panX, panY: $0) }
             }.padding(.leading, 24)
-            if freePlacement {
+            if showGeometry {
                 HStack(spacing: T.s3) {
                     slider("X", value: cell.rect.x, range: 0...0.95) { v in edit { $0.rect.x = min(v, 1 - $0.rect.w) } }
                     slider("Y", value: cell.rect.y, range: 0...0.95) { v in edit { $0.rect.y = min(v, 1 - $0.rect.h) } }
@@ -272,6 +381,8 @@ private struct CellRow: View {
 private struct TemplateStatus: View {
     let id: UUID
     let ndiName: String
+    /// One line, for the template list.
+    var compact = false
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { _ in
@@ -284,7 +395,7 @@ private struct TemplateStatus: View {
                          : (ok ? tr("Sending as \"\(ndiName)\", \(s.cellsLive.filter { $0 }.count) of \(s.cellsLive.count) windows live",
                                     es: "Enviando como \"\(ndiName)\", \(s.cellsLive.filter { $0 }.count) de \(s.cellsLive.count) ventanas en vivo")
                                 : (s.problems.first ?? tr("Not sending", es: "Sin enviar"))))
-                        .font(.sans(12)).foregroundStyle(T.inkSubtle)
+                        .font(.sans(12)).foregroundStyle(T.inkSubtle).lineLimit(compact ? 1 : nil)
                 } else {
                     Circle().fill(T.inkSubtle).frame(width: 8, height: 8)
                     Text(tr("Off", es: "Apagada")).font(.sans(12)).foregroundStyle(T.inkSubtle)
@@ -300,7 +411,14 @@ struct TemplatePreview: View {
     let template: OutputTemplate
     /// Dragging inside a window moves the camera's picture in it (the crop follows the mouse).
     let setCrop: (UUID, CropRect) -> Void
+    let maxWidth: CGFloat
     @State private var dragStart: [UUID: CropRect] = [:]
+
+    init(template: OutputTemplate, setCrop: @escaping (UUID, CropRect) -> Void, maxWidth: CGFloat = 560) {
+        self.template = template
+        self.setCrop = setCrop
+        self.maxWidth = maxWidth
+    }
 
     /// The crop moved by a drag of `dx`, `dy` points in a window `size` points big: the picture follows the mouse.
     static func dragged(_ crop: CropRect, dx: Double, dy: Double, size: CGSize) -> CropRect {
@@ -345,7 +463,7 @@ struct TemplatePreview: View {
                 }
             }
             .aspectRatio(16.0 / 9, contentMode: .fit)
-            .frame(maxWidth: 560)
+            .frame(maxWidth: maxWidth)
             .clipShape(RoundedRectangle(cornerRadius: 6))
         }
     }

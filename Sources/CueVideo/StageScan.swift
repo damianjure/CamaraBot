@@ -141,13 +141,14 @@ final class StageScan: ObservableObject {
 
     private var booth: Booth { Booth.shared }
 
+    /// Whether the switcher link is up. Without it nobody knows which cameras are on Live.
+    var switcherConnected: Bool { booth.atem.link == .online }
+
     /// Why a camera can't be scanned right now, or nil if it can.
     func blocked(_ c: PTZCamera) -> String? {
-        if c.proto != .canonXC || c.host.isEmpty { return "only Canon cameras report where they point" }
-        if let i = c.atemInput, (booth.atem.state.tally[i] ?? 0) & 1 != 0 { return "it's on Live" }
-        if AutoTracker.shared.isTracking(c.id) { return "it's auto tracking" }
-        if !booth.ptz.hasControl(c) { return "Churchfront Video doesn't have control of it" }
-        return nil
+        StageScanEligibility.reason(atemConnected: switcherConnected, reportsPosition: c.proto == .canonXC && !c.host.isEmpty,
+                                    atemInput: c.atemInput, tally: booth.atem.state.tally,
+                                    autoTracking: AutoTracker.shared.isTracking(c.id), hasControl: booth.ptz.hasControl(c))?.text
     }
 
     /// Scans with the cameras given (all of them by default). Moves each camera that isn't

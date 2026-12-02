@@ -6,17 +6,22 @@ struct ContentView: View {
     @EnvironmentObject var atem: ATEMClient
     @EnvironmentObject var ptz: PTZController
 
+    /// In the layout above the page, not over it, so a notice never covers a page title.
+    private var banners: some View {
+        VStack(spacing: 0) { LinkBanner(); ConfigBanner(); VirtualCameraNotice() }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             TopBar()
             Rectangle().fill(T.line).frame(height: 1)
             if booth.view == .engineer {
                 // Reachable before the switcher is found too: Setup is where its address goes.
+                banners
                 EngineerView()
-                    .overlay(alignment: .top) { VStack(spacing: 0) { LinkBanner(); ConfigBanner(); VirtualCameraBanner() } }
             } else if booth.connectedOnce || atem.link == .online {
+                banners
                 VolunteerView()
-                    .overlay(alignment: .top) { VStack(spacing: 0) { LinkBanner(); ConfigBanner(); VirtualCameraBanner() } }
             } else {
                 ConnectView()
             }
@@ -244,7 +249,7 @@ struct ConnectView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: T.s4) {
-            VirtualCameraBanner().frame(maxWidth: .infinity)
+            VirtualCameraNotice(edgeInset: 0)
             switcherBar
             if let e = store.fileError {
                 Text(tr("The setup file couldn't be read, so nothing from it is loaded: \(e)\nFix it in Setup (⌘,), or connect here to start again. The file is kept under another name before anything is saved over it.", es: "No se pudo leer el archivo de configuración, así que no se cargó nada de él: \(e)\nArreglalo en Setup (⌘,), o conectá acá para empezar de nuevo. El archivo se guarda con otro nombre antes de escribir algo encima."))
