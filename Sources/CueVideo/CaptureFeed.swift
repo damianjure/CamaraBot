@@ -18,6 +18,11 @@ final class CaptureFeed: NSObject, ObservableObject, VideoInput, AVCaptureVideoD
     @Published private(set) var live = false
     /// Why there is no picture, when there isn't one (no permission, device missing).
     @Published private(set) var problem: String?
+    private var problemSpanish: String?
+    var displayProblem: String? {
+        guard let problem, let problemSpanish else { return nil }
+        return tr(problem, es: problemSpanish)
+    }
     /// The input as it arrives, for Status: "3840x2160 @ 29.97".
     @Published private(set) var shape = ""
 
@@ -46,7 +51,7 @@ final class CaptureFeed: NSObject, ObservableObject, VideoInput, AVCaptureVideoD
     /// The precise reason the last attempt to open the device failed (no permission, no format…).
     /// Only the control queue touches it. The watchdog keeps showing it instead of its general
     /// "sends no picture" line, which would hide what to fix.
-    private var openFailure: String?
+    private var openFailure: InputProblem?
 
     init(deviceID: String, deviceName: String? = nil, preferred: String? = nil) {
         self.deviceID = deviceID
@@ -173,12 +178,16 @@ final class CaptureFeed: NSObject, ObservableObject, VideoInput, AVCaptureVideoD
 
     // MARK: Running
 
-    private func fail(_ why: String?) {
-        DispatchQueue.main.async { if self.problem != why { self.problem = why }; if why != nil { self.live = false } }
+    private func fail(_ why: InputProblem) {
+        DispatchQueue.main.async {
+            self.problemSpanish = why.spanish
+            if self.problem != why.english { self.problem = why.english }
+            self.live = false
+        }
     }
 
     /// A failure to open the device that has its own explanation.
-    private func failOpening(_ why: String) {
+    private func failOpening(_ why: InputProblem) {
         openFailure = why
         fail(why)
     }
@@ -190,16 +199,16 @@ final class CaptureFeed: NSObject, ObservableObject, VideoInput, AVCaptureVideoD
         case .notDetermined:
             AVCaptureDevice.requestAccess(for: .video) { [weak self] ok in
                 guard let self else { return }
-                if ok { self.control.async { self.configureAndRun() } } else { self.control.async { self.failOpening("Camera access was refused. Allow it in System Settings > Privacy & Security > Camera.") } }
+                if ok { self.control.async { self.configureAndRun() } } else { self.control.async { self.failOpening(InputProblem("Camera access was refused. Allow it in System Settings > Privacy & Security > Camera.", es: "Se rechazó el acceso a la cámara. Permitilo en System Settings > Privacy & Security > Camera.")) } }
             }
             return
         case .denied, .restricted:
-            failOpening("Camera access is off. Allow it in System Settings > Privacy & Security > Camera.")
+            failOpening(InputProblem("Camera access is off. Allow it in System Settings > Privacy & Security > Camera.", es: "El acceso a la cámara está desactivado. Permitilo en System Settings > Privacy & Security > Camera."))
             return
         default: break
         }
-        guard let device = Self.device(deviceID, name: deviceName) else { fail("The capture device isn't connected, or isn't an external one."); return }
-        guard let format = Self.pick(device.formats, preferred: preferred) else { failOpening("The capture device offers no video format."); return }
+        guard let device = Self.device(deviceID, name: deviceName) else { fail(InputProblem("The capture device isn't connected, or isn't an external one.", es: "El dispositivo de captura no está conectado o no es externo.")); return }
+        guard let format = Self.pick(device.formats, preferred: preferred) else { failOpening(InputProblem("The capture device offers no video format.", es: "El dispositivo de captura no ofrece ningún formato de video.")); return }
 
         if session.isRunning { session.stopRunning() }
         session.beginConfiguration()
@@ -207,11 +216,12 @@ final class CaptureFeed: NSObject, ObservableObject, VideoInput, AVCaptureVideoD
         session.outputs.forEach { session.removeOutput($0) }
         do {
             let input = try AVCaptureDeviceInput(device: device)
-            guard session.canAddInput(input) else { session.commitConfiguration(); failOpening("The capture device can't be used."); return }
+            guard session.canAddInput(input) else { session.commitConfiguration(); failOpening(InputProblem("The capture device can't be used.", es: "No se puede usar el dispositivo de captura.")); return }
             session.addInput(input)
         } catch {
             session.commitConfiguration()
-            failOpening("The capture device can't be opened: \(error.localizedDescription)")
+            let detail = error.localizedDescription
+            failOpening(InputProblem("The capture device can't be opened: \(detail)", es: "No se puede abrir el dispositivo de captura: \(detail)"))
             return
         }
         let output = AVCaptureVideoDataOutput()
@@ -221,7 +231,7 @@ final class CaptureFeed: NSObject, ObservableObject, VideoInput, AVCaptureVideoD
         // Late frames are dropped, never queued: a virtual camera is always as live as it can be.
         output.alwaysDiscardsLateVideoFrames = true
         output.setSampleBufferDelegate(self, queue: frames)
-        guard session.canAddOutput(output) else { session.commitConfiguration(); failOpening("The capture device can't be used."); return }
+        guard session.canAddOutput(output) else { session.commitConfiguration(); failOpening(InputProblem("The capture device can't be used.", es: "No se puede usar el dispositivo de captura.")); return }
         session.addOutput(output)
         session.commitConfiguration()
 
@@ -234,7 +244,8 @@ final class CaptureFeed: NSObject, ObservableObject, VideoInput, AVCaptureVideoD
             }
             device.unlockForConfiguration()
         } catch {
-            failOpening("The capture format can't be set: \(error.localizedDescription)")
+            let detail = error.localizedDescription
+            failOpening(InputProblem("The capture format can't be set: \(detail)", es: "No se puede configurar el formato de captura: \(detail)"))
         }
         let d = Self.dims(format)
         lock.lock()
@@ -267,7 +278,7 @@ final class CaptureFeed: NSObject, ObservableObject, VideoInput, AVCaptureVideoD
         if quiet > Self.staleAfter, live { DispatchQueue.main.async { self.live = false } }
         guard quiet > Self.actAfter else { return }
         let present = Self.device(deviceID, name: deviceName) != nil
-        if present { fail(openFailure ?? "The capture device is connected but sends no picture. Check that the camera is on and plugged into it.") }
+        if present { fail(openFailure ?? InputProblem("The capture device is connected but sends no picture. Check that the camera is on and plugged into it.", es: "El dispositivo de captura está conectado pero no envía imagen. Comprobá que la cámara esté encendida y conectada a él.")) }
         if now.timeIntervalSince(lastConfigure) > (present ? Self.retryPresent : Self.retryAbsent) { configureAndRun() }
     }
 
@@ -285,7 +296,7 @@ final class CaptureFeed: NSObject, ObservableObject, VideoInput, AVCaptureVideoD
         let fps = duration
         lock.unlock()
         if !live || changed {
-            DispatchQueue.main.async { if self.problem != nil { self.problem = nil } }
+            DispatchQueue.main.async { self.problemSpanish = nil; if self.problem != nil { self.problem = nil } }
             let rate = Double(fps.timescale) / Double(max(1, fps.value))
             let line = String(format: "%dx%d @ %.2f", w, h, rate)
             DispatchQueue.main.async {

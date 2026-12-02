@@ -25,10 +25,22 @@ enum TemplateFiles {
 /// crop of its input, filled without distortion; the template's PNG, when there is one, goes on top.
 /// All the windows are drawn by one Core Image render per picture, not one per window.
 final class TemplateOutput: @unchecked Sendable {
+    struct SenderOperations {
+        var open: (UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> UnsafeMutableRawPointer?
+        var send: (UnsafeMutableRawPointer?, UnsafePointer<UInt8>?, Int32, Int32, Int32, Int32, Int32, Int32) -> Void
+        var close: (UnsafeMutableRawPointer?) -> Void
+
+        static let ndi = SenderOperations(open: ndi_send_open_groups, send: ndi_send_frame_format, close: ndi_send_close)
+    }
+
+    private let senderOperations: SenderOperations
     private var current: OutputTemplate
     /// The setup it composes; changes that don't reopen it (crops, names) arrive through `update`.
     var template: OutputTemplate { lock.lock(); defer { lock.unlock() }; return current }
     private let lock = NSLock()
+    /// Held while a frame is handed to NDI, and while the sender is destroyed: a frame is never sent
+    /// on a sender being closed, which crashed the app inside libndi.
+    private let sendLock: NSLock
     private var sender: UnsafeMutableRawPointer?
     private var pool: CVPixelBufferPool?
     private var yuvPool: CVPixelBufferPool?
@@ -44,7 +56,9 @@ final class TemplateOutput: @unchecked Sendable {
     /// The picture behind the windows, drawn once at the output size.
     private let background: CIImage?
 
-    init(_ template: OutputTemplate, overlayFolder: URL = TemplateFiles.folder) {
+    init(_ template: OutputTemplate, overlayFolder: URL = TemplateFiles.folder, senderOperations: SenderOperations = .ndi, sendLock: NSLock = NSLock()) {
+        self.senderOperations = senderOperations
+        self.sendLock = sendLock
         current = template
         overlay = template.overlay.flatMap { Self.loadOverlay(overlayFolder.appendingPathComponent($0), size: template.output) }
         background = template.background.flatMap { Self.loadOverlay(overlayFolder.appendingPathComponent($0), size: template.output) }
@@ -79,16 +93,25 @@ final class TemplateOutput: @unchecked Sendable {
         lock.lock(); current = template; lock.unlock()
     }
 
+    /// Closes the sender. A frame being sent finishes first: the sender is destroyed after it, never
+    /// during it (that raced the render with the close and crashed inside libndi).
     func close() {
+        sendLock.lock()
+        defer { sendLock.unlock() }
         lock.lock()
         closed = true
         let s = sender
         sender = nil
+        let t = transfer
+        transfer = nil
+        let name = current.ndiName
         pool = nil
         yuvPool = nil
-        if let t = transfer { VTPixelTransferSessionInvalidate(t); transfer = nil }
         lock.unlock()
-        if let s { ndi_send_close(s) }
+        if let t { VTPixelTransferSessionInvalidate(t) }
+        guard let s else { return }
+        senderOperations.close(s)
+        AppLog.shared.info("ndi", "sender closed: \(name)")
     }
 
     /// Composes the latest picture of each window (nil: nothing from that input yet, left black) and sends it.
@@ -96,19 +119,30 @@ final class TemplateOutput: @unchecked Sendable {
     func send(_ frames: [UUID: CVPixelBuffer], fps: (n: Int32, d: Int32) = (30, 1)) -> CVPixelBuffer? {
         let began = DispatchTime.now().uptimeNanoseconds
         guard let composed = compose(frames) else { return nil }
+        return sendComposed(composed, fps: fps, began: began)
+    }
+
+    @discardableResult
+    func sendComposed(_ composed: CVPixelBuffer, fps: (n: Int32, d: Int32), began: UInt64) -> CVPixelBuffer {
+        // Composing may take as long as it likes; sending may not overlap a close.
+        sendLock.lock()
+        defer { sendLock.unlock() }
+        // Skipped when the output was closed while this frame was being composed.
         guard let sender = openSender() else { return composed }
         let out = template.sendUYVY ? (convertToUYVY(composed) ?? composed) : composed
         let uyvy = out !== composed
         CVPixelBufferLockBaseAddress(out, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(out, .readOnly) }
         guard let base = CVPixelBufferGetBaseAddress(out) else { return composed }
-        ndi_send_frame_format(sender, base.assumingMemoryBound(to: UInt8.self), Int32(template.output.width), Int32(template.output.height),
+        senderOperations.send(sender, base.assumingMemoryBound(to: UInt8.self), Int32(template.output.width), Int32(template.output.height),
                               Int32(CVPixelBufferGetBytesPerRow(out)), fps.n, fps.d, uyvy ? 1 : 0)
         let spent = Double(DispatchTime.now().uptimeNanoseconds - began) / 1e6
         lock.lock()
         sentCount += 1; lastSent = Date()
         composeMs = VirtualCameraRuntime.smoothed(composeMs, spent)
+        let name = current.ndiName
         lock.unlock()
+        if spent > AppLog.slowFrameMs { AppLog.shared.slowFrame(name, spent) }
         return composed
     }
 
@@ -151,9 +185,16 @@ final class TemplateOutput: @unchecked Sendable {
         if let sender { return sender }
         guard Date().timeIntervalSince(triedAt) > 5 else { return nil }
         triedAt = Date()
-        let s = current.ndiName.withCString { n in (current.ndiGroups ?? "").withCString { ndi_send_open_groups(n, $0) } }
+        let name = current.ndiName
+        let s = name.withCString { n in (current.ndiGroups ?? "").withCString { senderOperations.open(n, $0) } }
         runtimeMissing = s == nil
         sender = s
+        // AppLog escribe en disco de forma asíncrona; senderFailed puede esperar brevemente el lock de su rate limiter.
+        if s != nil {
+            AppLog.shared.info("ndi", "sender open: \(name)")
+        } else {
+            AppLog.shared.senderFailed(name, "the NDI runtime could not open it (NDI Tools not installed?)")
+        }
         return s
     }
 

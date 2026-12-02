@@ -81,11 +81,13 @@ final class TemplateRuntime: @unchecked Sendable {
         t.setEventHandler { [weak self] in self?.step() }
         timer = t
         t.resume()
+        AppLog.shared.info("template", "start \(template.name): \(template.cells.count) windows, \(template.output.width)×\(template.output.height), NDI \(template.ndiName)")
     }
 
     func stop() {
         guard started else { return }
         started = false
+        AppLog.shared.info("template", "stop \(template.name)")
         timer?.cancel()
         timer = nil
         for (_, input) in inputs {
@@ -162,6 +164,8 @@ final class Templates {
     static let shared = Templates()
     private var runtimes: [UUID: TemplateRuntime] = [:]
     private var subscription: AnyCancellable?
+    /// The templates running before the last change, so a change is one line and a re-read is none.
+    private var running: [String] = []
 
     func attach(_ store: ConfigStore) {
         subscription = store.$config
@@ -186,6 +190,11 @@ final class Templates {
                 runtimes[id] = r
                 r.start()
             }
+        }
+        let names = all.map(\.template.name)
+        if names != running {
+            running = names
+            AppLog.shared.info("template", "running: " + (names.isEmpty ? "none" : names.joined(separator: ", ")))
         }
     }
 

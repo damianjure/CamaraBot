@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Combine
 import CueATEM
 
 /// What the whole app shares: the switcher, the cameras and the operator's settings.
@@ -103,11 +104,13 @@ final class Booth: ObservableObject {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var monitor: Any?
+    private var linkLog: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // One copy at a time: a second one (from Finder, or from the login agent) would fight for the
         // ports, the capture device, the NDI names and the setup file. Self-tests run beside the real app on purpose.
-        if !ProcessInfo.processInfo.environment.keys.contains(where: { $0.hasPrefix("CUEVIDEO_") }), let id = Bundle.main.bundleIdentifier,
+        // A copy turned away here never started a run, so its quit leaves the log and the run marker alone.
+        if !AppLog.isSelfTest, let id = Bundle.main.bundleIdentifier,
            let other = NSRunningApplication.runningApplications(withBundleIdentifier: id).first(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }) {
             other.activate()
             NSApp.terminate(nil)
@@ -120,6 +123,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             NSApp.applicationIconImage = icon
         }
         NSApp.activate(ignoringOtherApps: true)
+        // Every run writes down that it started, and what the run before it left behind: with the log
+        // in ~/Library/Logs/CueVideo, a hang or a quit can be read afterwards. A self-test uses its
+        // own log and leaves the real run's marker alone.
+        AppLog.shared.startRun()
         let booth = Booth.shared
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { e in
             booth.key(e, down: e.type == .keyDown) ? nil : e
@@ -144,6 +151,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         booth.store.attach(booth)
         AutoTracker.shared.attach()
+        // The switcher coming and going, so the log shows what the app was talking to at the time.
+        linkLog = booth.atem.$link
+            .removeDuplicates()
+            .sink { link in
+                switch link {
+                case .online: AppLog.shared.info("switcher", "connected: \(booth.atem.host)")
+                case .offline(let why): AppLog.shared.warning("switcher", "disconnected: \(why)")
+                case .idle, .connecting: break
+                }
+            }
         // Virtual cameras (USB capture, cropped and sent out over NDI). Not during self-tests,
         // which may run beside the real app and must not take its capture devices or NDI names.
         if !booth.store.readOnly { VirtualCameras.shared.attach(booth.store); Templates.shared.attach(booth.store); NetworkControl.shared.attach(booth.store); VMixLink.shared.attach(booth.store) }
@@ -170,6 +187,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Booth.shared.ptz.stopAllManual()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { sender.reply(toApplicationShouldTerminate: true) }
         return .terminateLater
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        AppLog.shared.endRun()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }

@@ -7,11 +7,25 @@ protocol VideoInput: AnyObject {
     var live: Bool { get }
     /// Why there is no picture, when there isn't one.
     var problem: String? { get }
+    /// Presentation-only version; `problem` stays in English for machine consumers.
+    var displayProblem: String? { get }
     /// The input as it arrives, for Status: "1920x1080 @ 50.00".
     var shape: String { get }
     var frameRate: (n: Int32, d: Int32) { get }
     func subscribe(_ handler: @escaping (CVPixelBuffer) -> Void) -> UUID
     func unsubscribe(_ id: UUID)
+}
+
+extension VideoInput {
+    var displayProblem: String? { nil }
+}
+
+/// The two versions are kept together so a language change does not change machine data.
+struct InputProblem {
+    let english: String
+    let spanish: String
+    init(_ english: String, es: String) { self.english = english; self.spanish = es }
+    var display: String { tr(english, es: spanish) }
 }
 
 /// The full-size picture of an NDI source (the camera as vMix or a switcher sends it), handed to
@@ -23,7 +37,7 @@ final class NDIInputFeed: VideoInput, @unchecked Sendable {
     private var subscribers: [UUID: (CVPixelBuffer) -> Void] = [:]
     private var generation = 0
     private var _live = false
-    private var _problem: String?
+    private var _problem: InputProblem?
     private var _shape = ""
     private var _rate: (n: Int32, d: Int32) = (30000, 1001)
     private var pool: (w: Int, h: Int, pool: CVPixelBufferPool)?
@@ -31,7 +45,8 @@ final class NDIInputFeed: VideoInput, @unchecked Sendable {
     init(source: String) { self.source = source }
 
     var live: Bool { lock.lock(); defer { lock.unlock() }; return _live }
-    var problem: String? { lock.lock(); defer { lock.unlock() }; return _problem }
+    var problem: String? { lock.lock(); defer { lock.unlock() }; return _problem?.english }
+    var displayProblem: String? { lock.lock(); defer { lock.unlock() }; return _problem?.display }
     var shape: String { lock.lock(); defer { lock.unlock() }; return _shape }
     var frameRate: (n: Int32, d: Int32) { lock.lock(); defer { lock.unlock() }; return _rate }
 
@@ -57,23 +72,29 @@ final class NDIInputFeed: VideoInput, @unchecked Sendable {
 
     private func current(_ gen: Int) -> Bool { lock.lock(); defer { lock.unlock() }; return generation == gen }
 
-    private func set(live: Bool? = nil, problem: String?? = nil) {
+    /// Sets what the feed is doing. Logging only: the picture going away (with the reason the feed
+    /// gives) and coming back is what people ask about afterwards, and AppLog drops repeats (one line
+    /// a minute for each, per source).
+    private func set(live: Bool? = nil, problem: InputProblem?? = nil) {
         lock.lock()
+        let wasProblem = _problem?.english
         if let live { _live = live }
         if let problem { _problem = problem }
+        let nowProblem = _problem?.english
         lock.unlock()
+        if nowProblem != wasProblem, let nowProblem { AppLog.shared.sourceLost(source, nowProblem) }
     }
 
     private func receive(_ gen: Int) {
         while current(gen) {
             guard ndi_load() != nil else {
-                set(live: false, problem: "NDI isn't installed on this Mac. Install NDI Tools.")
+                set(live: false, problem: InputProblem("NDI isn't installed on this Mac. Install NDI Tools.", es: "NDI no está instalado en esta Mac. Instalá NDI Tools."))
                 Thread.sleep(forTimeInterval: 2)
                 continue
             }
             let opened = NDIFeed.resolve(source, wait: 800)
             guard let recv = opened.withCString({ ndi_recv_open($0) }) else {
-                set(live: false, problem: "The NDI source \"\(source)\" can't be opened.")
+                set(live: false, problem: InputProblem("The NDI source \"\(source)\" can't be opened.", es: "No se puede abrir la fuente NDI \"\(source)\"."))
                 Thread.sleep(forTimeInterval: 2)
                 continue
             }
@@ -86,7 +107,7 @@ final class NDIInputFeed: VideoInput, @unchecked Sendable {
                 guard ndi_recv_frame_alpha(recv, 250, &data, &w, &h, &stride, &alpha, &frame), let data else {
                     let quiet = Date().timeIntervalSince(lastFrame)
                     if quiet > 2 { set(live: false) }
-                    if quiet > 3 { set(problem: "No picture from the NDI source \"\(source)\". Check that it is on the network and sending.") }
+                    if quiet > 3 { set(problem: InputProblem("No picture from the NDI source \"\(source)\". Check that it is on the network and sending.", es: "No hay imagen de la fuente NDI \"\(source)\". Comprobá que esté en la red y enviando.")) }
                     // The sender may be back under another computer name (see NDIFeed.resolve).
                     if quiet > 4, Date().timeIntervalSince(lastLook) > 3 {
                         lastLook = Date()
@@ -105,10 +126,12 @@ final class NDIInputFeed: VideoInput, @unchecked Sendable {
                         if n > 0, d > 0 { _rate = (n, d) }
                         let line = String(format: "%dx%d @ %.2f", w, h, Double(_rate.n) / Double(max(1, _rate.d)))
                         if _shape != line { _shape = line }
+                        let cameBack = !_live
                         _live = true
                         _problem = nil
                         let handlers = Array(subscribers.values)
                         lock.unlock()
+                        if cameBack { AppLog.shared.sourceBack(source) }
                         for handler in handlers { handler(pixels) }
                     }
                 }

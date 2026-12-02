@@ -388,6 +388,8 @@ final class ConfigStore: ObservableObject {
             lastModified = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
             fileError = nil
             keepLastGood(config, data)
+            // That it was saved and how big it is: never what is in it.
+            AppLog.shared.configSaved(data.count)
         } catch {
             fileError = "Couldn't save the setup: \(error.localizedDescription)"
         }

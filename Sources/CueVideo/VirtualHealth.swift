@@ -14,13 +14,13 @@ enum VirtualHealth {
     static func problems(_ s: VirtualCameraRuntime.Status, age: TimeInterval) -> [String] {
         guard age >= grace else { return [] }
         var out: [String] = []
-        if !s.captureLive { out.append(s.problem ?? "no picture from the capture device") }
+        if !s.captureLive { out.append(s.displayProblem ?? s.problem ?? tr("no picture from the capture device", es: "sin imagen del dispositivo de captura")) }
         if s.runtimeMissing {
-            out.append("NDI isn't installed on this Mac")
+            out.append(tr("NDI isn't installed on this Mac", es: "NDI no está instalado en esta Mac"))
         } else if s.captureLive, !s.outputLive {
-            out.append("not sending over NDI")
+            out.append(tr("not sending over NDI", es: "no está enviando por NDI"))
         } else if s.recentSent >= dropSample, Double(s.recentDropped) / Double(s.recentSent) > dropShare {
-            out.append(String(format: "dropping frames (%.0f%%)", 100 * Double(s.recentDropped) / Double(s.recentSent)))
+            out.append(String(format: tr("dropping frames (%.0f%%)", es: "perdiendo cuadros (%.0f%%)"), 100 * Double(s.recentDropped) / Double(s.recentSent)))
         }
         return out
     }
